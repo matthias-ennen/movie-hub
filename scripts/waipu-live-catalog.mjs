@@ -29,6 +29,8 @@ import {
   requireCompleteWaipuTitleMetadata,
 } from './waipu-title-metadata.mjs'
 import { readTmdbChangeSet, tmdbChangedTitleTimes } from './tmdb-change-queue.mjs'
+import { createWaipuSeriesConflictPlan } from './waipu-series-conflict-plan.mjs'
+import { isTrustedCentralNightlyEvent } from './trusted-central-nightly-event.mjs'
 import { SourceSchemaObserver } from '../src/sources/sourceSchemaObserver.js'
 import { WAIPU_PROGRAM_UPSTREAM_FIELD_POLICY } from '../src/sources/policies/waipuUpstreamFieldPolicy.js'
 import { writeFieldDiscoveryReport } from '../src/sources/fieldDiscoveryReport.js'
@@ -293,6 +295,7 @@ export async function buildWaipuLiveCatalog({
   now = Date.now,
   onProgress = null,
   onMatcherLosses = null,
+  seriesConflictPlan = null,
   // Explicit, disabled-by-default G1e dry-run callback. Never used in
   // production import and never affects its result on failure.
   onCompletedEvidence = null,
@@ -403,6 +406,7 @@ export async function buildWaipuLiveCatalog({
   const matchesByProgram = new Map()
   const unresolvedPrograms = []
   const classificationLosses = [...gridExclusions.values()]
+  let seriesConflictPlanFailed = false
   let programIndex = 0
   try {
   for (const [programId, programBroadcasts] of byProgram) {
@@ -471,6 +475,10 @@ export async function buildWaipuLiveCatalog({
     metrics.detailsLoaded += 1
     const classification = classifyWaipuProgram(gridProgram, detail)
     if (classification.status !== 'accepted') {
+      if (seriesConflictPlan && !seriesConflictPlanFailed && classification.reason === 'movie_series_conflict') {
+        try { await seriesConflictPlan.inspect({ grid: gridProgram, detail, classification, broadcasts: programBroadcasts }) }
+        catch { seriesConflictPlanFailed = true }
+      }
       increment(metrics.classificationRejected, classification.reason || 'unclassified')
       recordClassificationLoss(classification.reason || 'unclassified', 'detail-classification', classification.signals)
       continue
@@ -538,6 +546,11 @@ export async function buildWaipuLiveCatalog({
       detailsLoaded: metrics.detailsLoaded,
       matchedPrograms: metrics.matchedPrograms,
     })
+  }
+
+  if (seriesConflictPlan) {
+    try { metrics.seriesConflictPlan = seriesConflictPlanFailed ? { status: 'unavailable' } : seriesConflictPlan.summary() }
+    catch { metrics.seriesConflictPlan = { status: 'unavailable' } }
   }
 
   if (metrics.detailsMissing > 0 && !allowIncompleteDetails) {
@@ -1007,6 +1020,32 @@ async function main() {
       }
     }
     try {
+      const candidates = localTmdbCandidates({ catalog, searchIndex })
+      let seriesConflictPlan = null
+      if (live && !testMode && isTrustedCentralNightlyEvent(process.env)) {
+        try {
+          const [previousIndex, previousJoyn] = await Promise.all([
+            readJson(resolve(output, 'index.json')),
+            readJson(resolve(projectRoot, 'public/joyn-live/titles.json')),
+          ])
+          if (previousJoyn?.kind !== 'joyn-live-titles' || !Array.isArray(previousJoyn.entries) ||
+            previousJoyn.entries.length !== previousJoyn.count) throw new Error('Previous Joyn title index unavailable')
+          let changedKeys = null
+          seriesConflictPlan = createWaipuSeriesConflictPlan({ previousTitles: previousWaipuTitles, previousIndex,
+            competingTitles: [...candidates, ...catalog.titles, ...searchIndex.entries, ...previousJoyn.entries],
+            readSeasonShard: bucket => readJson(resolve(projectRoot, `public/series-details/${bucket}.json`)),
+            canReuseLocalSeriesMetadata: async tmdbId => {
+              changedKeys ??= tmdbChangedTitleTimes(await readTmdbChangeSet())
+              const metadata = await enrichWaipuTitleMetadata([{ type: 'series', tmdbId, airings: [] }], {
+                catalogTitles: catalog.titles, cachedTitles: previousWaipuTitles.entries,
+                cacheMaxAgeDays: Number(process.env.WAIPU_TMDB_METADATA_MAX_AGE_DAYS || 30),
+                changedTitleKeys: changedKeys, loadTitleMetadata: null,
+              })
+              return metadata.metrics.complete === 1 && metadata.metrics.fetched === 0
+            },
+          })
+        } catch { seriesConflictPlan = { inspect: async () => null, summary: () => ({ status: 'unavailable' }) } }
+      }
       const liveCatalog = await buildWaipuLiveCatalog({
         gridRecords,
         stations,
@@ -1014,7 +1053,8 @@ async function main() {
         loadProgramDetail: detailLoader
           ? (programId) => detailLoader.load(programId)
           : async (programId) => programs.get(programId) || null,
-        candidates: localTmdbCandidates({ catalog, searchIndex }),
+        candidates,
+        seriesConflictPlan,
         searchTmdb: tmdbSearchClient ? (input) => tmdbSearchClient.search(input) : null,
         decisions,
         allowUnresolvedMatches: testMode,

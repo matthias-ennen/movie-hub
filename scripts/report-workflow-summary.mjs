@@ -246,6 +246,10 @@ export function buildWorkflowSummary({
   const completeDetails = dataStatus.completeSearchDetails || {}
   const seasons = dataStatus.seriesSeasons || {}
   const waipuMetrics = waipuIndex.metrics || {}
+  const waipuConflictPlan = steps.waipuCatalog === 'success' ? waipuMetrics.seriesConflictPlan : null
+  const waipuConflictSummary = waipuConflictPlan?.status === 'ready'
+    ? ` · Film/Serien-Korrektur (Shadow): ${measured(waipuConflictPlan.eligible)} technisch zulässige von ${measured(waipuConflictPlan.conflicts)} Konflikten · ${measured(waipuConflictPlan.structural)} mit Strukturbelegen · ${number(Object.values(waipuConflictPlan.blocked || {}).reduce((sum,count)=>sum+integer(count),0))} zurückgestellt · ${measured(waipuConflictPlan.applied)} angewendet`
+    : waipuConflictPlan ? ' · Film/Serien-Korrektur (Shadow): nicht verfügbar' : ''
   const waipuCounts = waipuIndex.counts || {}
   const waipuSources = waipuSourceCoverage(waipuTitles)
   const joynEntries = Array.isArray(joynTitles?.entries) ? joynTitles.entries : []
@@ -404,7 +408,7 @@ export function buildWorkflowSummary({
         status: outcome(steps.waipuCatalog),
         stock: `${number(waipuCounts.titles)} Titel · ${number(waipuCounts.broadcasts)} Ausstrahlungen`,
         activity: `${number(waipuMetrics.matchedPrograms)} zugeordnet · ${number(waipuMetadata.complete)}/${number(waipuCounts.titles)} Metadaten vollständig`,
-        open: `${number(matchRejected + detailRejected)} verworfen · ${number(tmdbRequests)} Suchen · ${number(tmdbMetadataRequests)} Detailabrufe · ${number(detailRequests.cacheHits)} Waipu-Cache`,
+        open: `${number(matchRejected + detailRejected)} verworfen · ${number(tmdbRequests)} Suchen · ${number(tmdbMetadataRequests)} Detailabrufe · ${number(detailRequests.cacheHits)} Waipu-Cache${waipuConflictSummary}`,
       },
       {
         area: 'Waipu-Quelldaten',
