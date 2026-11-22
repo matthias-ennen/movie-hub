@@ -5,6 +5,13 @@ import {
 } from '../scripts/report-workflow-summary.mjs'
 
 describe('kompakter Workflow-Datenbericht', () => {
+  it('reports untyped peer evidence only as current QA, not new matches',()=>{
+    const joynDiagnostic={matching:{matchedPrograms:100,untypedPeerAudit:{status:'ready',exactPeerSeries:46,exactPeerMovie:7,uniqueStrongDescription:4,strongAgainstKnownFilm:2,missingCompetingIdentity:2,missingCompetingMetadata:0}}}
+    const row=status=>buildWorkflowSummary({steps:{joynCatalog:status},joynDiagnostic}).rows.find(r=>r.area==='Joyn-Suchqualität')
+    expect(row('success').stock).toContain('100 zugeordnete Programme')
+    expect(row('success').open).toContain('46 Serien- / 7 Film-Peers · 4 eindeutige Folgenbeschreibungen · 2 starke Indizien gegen bekannte Filmkandidaten · 2 nicht abschließend prüfbare Konkurrenzidentitäten · 0 fehlende Konkurrenzmetadaten · keine Zuordnung geändert')
+    expect(row('failure').open).not.toContain('Typlose Programme')
+  })
   it('reports the current pre-enrichment correction plan without counting proposals as matches', () => {
     const joynDiagnostic={matching:{matchedPrograms:100,airingConflictPlan:{status:'ready',eligible:9,
       uniqueStrongDescription:10,blocked:{newMetadataDemand:1,sourceEpisodeConflict:0,duplicateAiring:0},applied:0}}}

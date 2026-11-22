@@ -278,6 +278,10 @@ export function buildWorkflowSummary({
   const joynAiringPlanSummary = airingPlan?.status === 'ready'
     ? ` · Film/Serien-Korrektur vor Folgenanreicherung (Shadow): ${measured(airingPlan.eligible)} freigabefähige Ausstrahlungen von ${measured(airingPlan.uniqueStrongDescription)} eindeutigen Vorschlägen · ${measured(airingPlan.blocked?.newMetadataDemand)} zusätzlicher Metadatenbedarf · ${measured(airingPlan.blocked?.sourceEpisodeConflict)} Folgenkonflikte · ${measured(airingPlan.blocked?.duplicateAiring)} Dubletten · ${measured(airingPlan.applied)} angewendet`
     : airingPlan ? ' · Film/Serien-Korrektur vor Folgenanreicherung: nicht verfügbar' : ''
+  const untypedPeer = steps.joynCatalog === 'success' ? joynMatching.untypedPeerAudit : null
+  const joynUntypedPeerSummary = untypedPeer?.status === 'ready'
+    ? ` · Typlose Programme (QA, erste Ausstrahlung): ${measured(untypedPeer.exactPeerSeries)} Serien- / ${measured(untypedPeer.exactPeerMovie)} Film-Peers · ${measured(untypedPeer.uniqueStrongDescription)} eindeutige Folgenbeschreibungen · ${measured(untypedPeer.strongAgainstKnownFilm)} starke Indizien gegen bekannte Filmkandidaten · ${measured(untypedPeer.missingCompetingIdentity)} nicht abschließend prüfbare Konkurrenzidentitäten · ${measured(untypedPeer.missingCompetingMetadata)} fehlende Konkurrenzmetadaten · keine Zuordnung geändert`
+    : untypedPeer ? ' · Typlose Programme (QA): nicht verfügbar' : ''
   const joynPlayback = joynDiagnostic.playback || {}
   const health = joynHealth.run ? joynHealth : joynDiagnostic.sourceHealth || {}
   const runtime = joynIndex.runtime || {}
@@ -446,7 +450,7 @@ export function buildWorkflowSummary({
         status: outcome(steps.joynCatalog),
         stock: steps.joynCatalog === 'failure' ? 'kein neuer veröffentlichter Bestand' : `${measured(joynMatching.matchedPrograms)} zugeordnete Programme`,
         activity: `${measured(joynMatching.rejected?.no_candidate)} ohne Kandidat · ${measured(joynMatching.rejected?.ambiguous_exact_title)} mehrdeutig · ${measured(joynMatching.rejected?.below_threshold)} unter Vertrauensschwelle`,
-        open: `${health.run ? (sourceErrors || '0 technische Quellenfehler') : 'Quellenfehler nicht verfügbar'} · ${health.run ? measured(health.run.retries) : 'nicht verfügbar'} Retries · ${protection}${health.run?.failure ? ' · ' + health.run.failure.code : ''}${responseDiagnostic}${health.run?.pauseWaitMs ? ' · Schutzpause abgewartet' : ''}${joynCacheSummary}${joynPeerSummary}${joynRuntimeSummary}${joynAiringPlanSummary}`,
+        open: `${health.run ? (sourceErrors || '0 technische Quellenfehler') : 'Quellenfehler nicht verfügbar'} · ${health.run ? measured(health.run.retries) : 'nicht verfügbar'} Retries · ${protection}${health.run?.failure ? ' · ' + health.run.failure.code : ''}${responseDiagnostic}${health.run?.pauseWaitMs ? ' · Schutzpause abgewartet' : ''}${joynCacheSummary}${joynPeerSummary}${joynRuntimeSummary}${joynAiringPlanSummary}${joynUntypedPeerSummary}`,
       },
       {
         area: 'Joyn-Quelldaten',

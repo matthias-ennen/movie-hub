@@ -8,21 +8,11 @@ import { descriptionEvidence } from './joyn-tmdb-matcher.mjs'
 import { seriesSeasonBucket, SERIES_SEASON_DATA_VERSION } from '../src/catalog/seriesNavigation.js'
 
 const positive=value=>Number.isSafeInteger(value)&&value>0
-const strong=e=>e.overlap>=6&&e.score>=0.22
+export const strongJoynEpisodeDescription=e=>e.overlap>=6&&e.score>=0.22
 
-export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipuTitles,waipuIndex,now,
-  readSeasonShard,programDiagnostics=new Map(),cachedProgramIds,onUniqueStrong}={}) {
-  if(!Array.isArray(severeRows)||severeRows.length>200000||typeof readSeasonShard!=='function'||
-    !(programDiagnostics instanceof Map))return {status:'unavailable'}
-  const index=buildJoynWaipuPeerIndex({stationMapping,waipuTitles,waipuIndex,now})
-  if(index.status!=='ready')return {status:'unavailable'}
-  const counts={status:'ready',severeRows:severeRows.length,exactPeerSeries:0,possibleSplit:0,
-    missingOrAmbiguousEpisodeRef:0,missingOrInvalidEpisodeMetadata:0,missingDescription:0,
-    weakDescription:0,strongDescription:0,uniqueStrongDescription:0,competingOrCloseDescription:0,
-    originalClassification:{movie:0,series:0,unknown:0,unavailable:0},originalDecision:{cache:0,fresh:0,unavailable:0},
-    uniqueStrongByOriginalDecision:{cache:0,fresh:0,unavailable:0}}
+export function createJoynCanonicalEpisodeReader(readSeasonShard) {
   const shards=new Map(),episodesBySeries=new Map()
-  async function episodesFor(id) {
+  return async function episodesFor(id) {
     if(episodesBySeries.has(id))return episodesBySeries.get(id)
     const bucket=seriesSeasonBucket(id)
     if(!shards.has(bucket)){
@@ -48,6 +38,20 @@ export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipu
     episodesBySeries.set(id,valid?episodes:new Map())
     return episodesBySeries.get(id)
   }
+}
+
+export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipuTitles,waipuIndex,now,
+  readSeasonShard,programDiagnostics=new Map(),cachedProgramIds,onUniqueStrong}={}) {
+  if(!Array.isArray(severeRows)||severeRows.length>200000||typeof readSeasonShard!=='function'||
+    !(programDiagnostics instanceof Map))return {status:'unavailable'}
+  const index=buildJoynWaipuPeerIndex({stationMapping,waipuTitles,waipuIndex,now})
+  if(index.status!=='ready')return {status:'unavailable'}
+  const counts={status:'ready',severeRows:severeRows.length,exactPeerSeries:0,possibleSplit:0,
+    missingOrAmbiguousEpisodeRef:0,missingOrInvalidEpisodeMetadata:0,missingDescription:0,
+    weakDescription:0,strongDescription:0,uniqueStrongDescription:0,competingOrCloseDescription:0,
+    originalClassification:{movie:0,series:0,unknown:0,unavailable:0},originalDecision:{cache:0,fresh:0,unavailable:0},
+    uniqueStrongByOriginalDecision:{cache:0,fresh:0,unavailable:0}}
+  const episodesFor=createJoynCanonicalEpisodeReader(readSeasonShard)
   for(const {event,possibleSplit} of severeRows){
     if(event?.titleRef?.mediaType!=='movie')continue
     const source=event.extensions?.joyn??{},title=exactTitleKey(source.rawTitle)
@@ -71,7 +75,7 @@ export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipu
       counts.missingDescription++;continue
     }
     const evidence=descriptionEvidence(source.description,episode.description)
-    if(!strong(evidence)){counts.weakDescription++;continue}
+    if(!strongJoynEpisodeDescription(evidence)){counts.weakDescription++;continue}
     counts.strongDescription++
     // Distinctive only among available canonical descriptions, not proof that
     // every possible episode was fetched or that the peer is independent.
