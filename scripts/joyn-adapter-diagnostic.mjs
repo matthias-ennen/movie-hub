@@ -5,6 +5,7 @@ import { normalizeWaipuText } from './waipu-program-classifier.mjs'
 import { auditJoynWaipuPeerAirings } from './joyn-peer-airing-audit.mjs'
 import { auditJoynMovieRuntime } from './joyn-runtime-conflict-audit.mjs'
 import { auditJoynEpisodeConflicts } from './joyn-episode-conflict-audit.mjs'
+import { auditJoynUntypedPeers } from './joyn-untyped-peer-audit.mjs'
 import { planJoynAiringConflicts } from './joyn-airing-conflict-plan.mjs'
 import { episodeReference, mergeEpisodeReferences } from '../src/catalog/episodeContext.js'
 import { summarizeJoynClassificationCoverage } from './joyn-classification-coverage.mjs'
@@ -1354,11 +1355,16 @@ export async function runJoynAdapterDiagnostic({
   let runtimeConflictAudit = null
   let episodeConflictAudit = null
   let classificationCoverage = null
+  let untypedPeerAudit = null
   if (fullHorizon && isTrustedCentralNightlyEvent(process.env)) {
     try { classificationCoverage = summarizeJoynClassificationCoverage(programDiagnostics, cachedProgramIds) }
     catch { classificationCoverage = { status: 'unavailable' } }
     try { peerAudit = auditJoynWaipuPeerAirings({unresolvedPrograms,matchedPrograms:[...programDiagnostics.values()].filter(entry=>entry.decision?.status==='matched'),stationMapping,waipuTitles,waipuIndex,now}) }
     catch { peerAudit = {status:'unavailable'} }
+    try { untypedPeerAudit = await auditJoynUntypedPeers({unresolvedPrograms,stationMapping,waipuTitles,waipuIndex,now,
+      localTitles:[...catalog.titles,...waipuTitles.entries,...previousJoynTitles.entries],localCandidatesFor:candidatesFor,
+      readSeasonShard:bucket=>readJson(resolve(root,`public/series-details/${bucket}.json`),null)}) }
+    catch { untypedPeerAudit = {status:'unavailable'} }
     const severeRows=[]
     try { runtimeConflictAudit = auditJoynMovieRuntime({envelope,titles:publication.titles.entries,programDiagnostics,
       onSevereRow:(event,possibleSplit)=>severeRows.push({event,possibleSplit})}) }
@@ -1442,6 +1448,7 @@ export async function runJoynAdapterDiagnostic({
       ...(episodeConflictAudit ? {episodeConflictAudit} : {}),
       ...(airingConflictPlan ? {airingConflictPlan} : {}),
       ...(classificationCoverage ? {classificationCoverage} : {}),
+      ...(untypedPeerAudit ? {untypedPeerAudit} : {}),
     },
     playback: playbackCoverage,
     output: {
