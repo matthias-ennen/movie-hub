@@ -1,5 +1,6 @@
 import { exactTitleKey } from './tmdb-title-evidence.mjs'
-import { seriesSeasonBucket, SERIES_SEASON_DATA_VERSION } from '../src/catalog/seriesNavigation.js'
+import { normalizeSeriesSeasons, seriesSeasonBucket, SERIES_SEASON_DATA_VERSION } from '../src/catalog/seriesNavigation.js'
+import { resolveCatalogEpisode } from '../src/catalog/episodeResolution.js'
 
 const positive = value => Number.isSafeInteger(value) && value > 0
 const text = value => typeof value === 'string' ? value.trim() : ''
@@ -10,6 +11,18 @@ const add = (map, key, value) => {
   map.get(key).add(value)
 }
 const only = set => set?.size === 1 ? [...set][0] : null
+
+// For numbering differences, unlike an exact reference, we need the complete
+// known regular-season catalogue to establish a unique title across seasons.
+function completeEpisodes(work, episodes) {
+  const expected = normalizeSeriesSeasons(work.seasons, {seriesTmdbId:work.tmdbId,numberOfSeasons:work.numberOfSeasons})
+  if (!positive(work.numberOfSeasons) || expected.length !== work.numberOfSeasons ||
+    expected.some(s=>!Number.isSafeInteger(s.episodeCount)||s.episodeCount<0)) return false
+  const sizes = new Map()
+  for (const e of episodes) sizes.set(e.seasonNumber,(sizes.get(e.seasonNumber)||0)+1)
+  return expected.every(s=>(sizes.get(s.seasonNumber)||0)===s.episodeCount) &&
+    [...sizes.keys()].every(n=>expected.some(s=>s.seasonNumber===n))
+}
 
 /** Count-only shadow plan for the rejected movie/series branch. The proposal
  * is private and never changes the matcher, cache, loss report or publication.
@@ -51,7 +64,7 @@ export function createWaipuSeriesConflictPlan({ previousTitles, previousIndex, c
   }
   if (airings !== previousIndex.counts?.broadcasts) return unavailable
 
-  const counts = { status: 'ready', mode: 'shadow', conflicts: 0, structural: 0, eligible: 0, applied: 0, blocked: {} }
+  const counts = { status: 'ready', mode: 'shadow', conflicts: 0, structural: 0, eligible: 0, renumberedEligible: 0, applied: 0, blocked: {} }
   const shards = new Map(), seriesEpisodes = new Map(), metadata = new Map()
   const reject = reason => { counts.blocked[reason] = (counts.blocked[reason] || 0) + 1; return null }
   async function canonicalEpisodes(id) {
@@ -103,10 +116,19 @@ export function createWaipuSeriesConflictPlan({ previousTitles, previousIndex, c
     const sourceRef = ref(detail.seasonNumber, detail.episodeNumber)
     if (only(episodes.get(JSON.stringify([id,episodeTitle]))) !== sourceRef ||
       only(episodes.get(JSON.stringify([id,episodeTitle,sourceSeries]))) !== sourceRef) return reject('previousEpisodeConflict')
-    const tmdbId = previous.get(id).tmdbId, all = await canonicalEpisodes(tmdbId), episode = all.get(sourceRef)
-    if (!episode) return reject('missingCanonicalEpisode')
-    if (exactTitleKey(episode.title) !== episodeTitle || /^(folge|episode|episodio) \d+$/.test(episodeTitle) ||
-      [...all.values()].some(other => other !== episode && exactTitleKey(other.title) === episodeTitle)) return reject('canonicalTitleConflict')
+    const work = previous.get(id), tmdbId = work.tmdbId, all = await canonicalEpisodes(tmdbId)
+    let episode = all.get(sourceRef), renumbered = false
+    const named = [...all.values()].filter(e=>exactTitleKey(e.title)===episodeTitle)
+    if (/^(folge|episode|episodio|teil|part) \d+$/.test(episodeTitle)) return reject('canonicalTitleConflict')
+    if (!episode || exactTitleKey(episode.title)!==episodeTitle) {
+      if (named.length!==1 || !completeEpisodes(work,all.values())) return reject(episode?'canonicalTitleConflict':'missingCanonicalEpisode')
+      const candidate = resolveCatalogEpisode({seasonNumber:detail.seasonNumber,episodeNumber:detail.episodeNumber,title:detail.episodeTitle},[...all.values()],{complete:true})
+      // If an alias or a placeholder at the numbered position produces a
+      // conflicting result, retain the original fail-closed decision.
+      if(candidate.status!=='matched'||candidate.catalog.tmdbId!==named[0].tmdbId) return reject('canonicalTitleConflict')
+      episode=named[0];renumbered=true
+    }
+    if (named.length!==1) return reject('canonicalTitleConflict')
     if (!metadata.has(tmdbId)) {
       let ready = false
       try { ready = await canReuseLocalSeriesMetadata?.(tmdbId) === true } catch { /* fail closed */ }
@@ -114,8 +136,10 @@ export function createWaipuSeriesConflictPlan({ previousTitles, previousIndex, c
     }
     if (!metadata.get(tmdbId)) return reject('newMetadataDemand')
     counts.eligible++
+    if(renumbered) counts.renumberedEligible++
     return { type: 'series', tmdbId, episodeTmdbId: episode.tmdbId, seasonNumber: episode.seasonNumber,
-      episodeNumber: episode.episodeNumber, title: episode.title }
+      episodeNumber: episode.episodeNumber, title: episode.title,
+      ...(renumbered?{sourceSeasonNumber:detail.seasonNumber,sourceEpisodeNumber:detail.episodeNumber}:{}) }
   }
   return { inspect, summary: () => ({ ...counts, blocked: { ...counts.blocked } }) }
 }

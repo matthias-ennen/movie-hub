@@ -27,9 +27,27 @@ describe('Waipu series conflict shadow plan',()=>{
     const {plan,input}=setup(); const data=conflict(),before=structuredClone(data)
     expect(await plan.inspect(data)).toEqual({type:'series',tmdbId:2,episodeTmdbId:21,seasonNumber:1,episodeNumber:1,title:'Der Adler'})
     await plan.inspect(data)
-    expect(plan.summary()).toEqual({status:'ready',mode:'shadow',conflicts:2,structural:2,eligible:2,applied:0,blocked:{}})
+    expect(plan.summary()).toEqual({status:'ready',mode:'shadow',conflicts:2,structural:2,eligible:2,renumberedEligible:0,applied:0,blocked:{}})
     expect(input.readSeasonShard).toHaveBeenCalledTimes(1);expect(input.canReuseLocalSeriesMetadata).toHaveBeenCalledTimes(1)
     expect(data).toEqual(before);expect(JSON.stringify(plan.summary())).not.toContain('Heidi')
+  })
+  it('accepts a different canonical number only with unique title and the complete known catalogue',async()=>{
+    const {input}=setup(),work=input.previousTitles.entries[0]
+    work.numberOfSeasons=2;work.seasons=[{seasonNumber:1,episodeCount:1},{seasonNumber:2,episodeCount:1}]
+    const canonical={...episode,seasonNumber:2,episodeNumber:1},wrong={...episode,tmdbId:22,title:'Eine andere Folge'}
+    const entries=[{seriesTmdbId:2,seasonNumber:1,episodes:[wrong]},{seriesTmdbId:2,seasonNumber:2,episodes:[canonical]}]
+    input.readSeasonShard=async()=>({...shard,entries})
+    let plan=createWaipuSeriesConflictPlan(input)
+    expect(await plan.inspect(conflict())).toMatchObject({episodeTmdbId:21,seasonNumber:2,episodeNumber:1,sourceSeasonNumber:1,sourceEpisodeNumber:1})
+    expect(plan.summary()).toMatchObject({eligible:1,renumberedEligible:1,applied:0})
+    // Missing known episodes, a second equal title, or a numbering-only
+    // placeholder do not become evidence for a source-number override.
+    work.seasons[1].episodeCount=2;plan=createWaipuSeriesConflictPlan(input)
+    expect(await plan.inspect(conflict())).toBeNull();expect(plan.summary().renumberedEligible).toBe(0)
+    work.seasons[1].episodeCount=1;wrong.title='Der Adler';plan=createWaipuSeriesConflictPlan(input)
+    expect(await plan.inspect(conflict())).toBeNull()
+    wrong.title='Folge 1';plan=createWaipuSeriesConflictPlan(input)
+    expect(await plan.inspect(conflict())).toBeNull()
   })
   it('blocks conflicting title identity, source series and raw episode numbers',async()=>{
     const conflicting=setup({competingTitles:[{type:'movie',tmdbId:3,title:'Heidi'}]}).plan
@@ -82,5 +100,6 @@ describe('Waipu series conflict shadow plan',()=>{
     expect(searchTmdb).not.toHaveBeenCalled()
     const row=buildWorkflowSummary({steps:{waipuCatalog:'success'},waipuIndex:result.index}).rows.find(r=>r.area==='Waipu → TMDB')
     expect(row.open).toContain('1 technisch zulässige von 1 Konflikten');expect(row.open).toContain('0 angewendet')
+    expect(row.open).toContain('0 mit abweichender Anbieter-Folgennummer')
   })
 })
