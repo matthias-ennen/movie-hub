@@ -86,6 +86,32 @@ describe('Nightly matcher loss reports',()=>{
     expect(JSON.stringify(r)).not.toContain('videoId')
     expect(youtubeLoss(research,null,null,null,'failure','skipped').status).toBe('partial-review-not-final')
   })
+  it('keeps screening rejections distinct from missing metadata in the loss and nightly reports',async()=>{
+    const y=structuredClone(research),q=structuredClone(queue)
+    for(const item of q.items)item.screeningRejectionReason=null
+    Object.assign(y.rows[1],{sourceVideoDetailAvailable:true,sourceStatus:'review-screening-rejected',matchStatus:'review-no-eligible-video-details',screeningRejectionReason:'video-content-type-risk'})
+    Object.assign(q.items[1],{lane:'video-content-type-risk',screeningRejectionReason:'video-content-type-risk'})
+    Object.assign(y.rows[2],{videoTitle:null,sourceVideoDetailAvailable:false,matchStatus:'review-no-eligible-video-details'})
+    q.items[2].lane='missing-video-metadata'
+    const r=youtubeLoss(y,q,null,null,'success','skipped')
+    expect(r).toMatchObject({matched:1,lossCount:2,sourceScreeningSeparated:true,byReason:{'missing-video-metadata':1,'video-content-type-risk':1}})
+    expect(r.rows[0]).toMatchObject({category:'unresolved',metadata:{sourceDetailsAvailable:true,screeningRejectionReason:'video-content-type-risk'}})
+    expect(r.rows[1].category).toBe('technical-or-source-unavailable')
+    expect(youtubeLoss(research,queue,null,null,'success','skipped').sourceScreeningSeparated).toBeUndefined()
+    const out=await mkdtemp(join(tmpdir(),'moviehub-youtube-loss-'))
+    try {
+      const payload=await writeMatcherLossReport({out,env:{GITHUB_RUN_ID:'1234',GITHUB_RUN_ATTEMPT:'2',LOSS_YOUTUBE:'success'},input:async p=>{
+        if(p.includes('/curated-tmdb-membership/'))return JSON.stringify(y)
+        if(p.includes('/actionable-review-queue/'))return JSON.stringify(q)
+        throw Error('missing')
+      }})
+      const args={stages:{},sourceData:{matcherLoss:payload},runId:'1234',runAttempt:'2'}
+      expect(nightlyMarkdown(buildNightlyReport(args))).toContain('YouTube-Quellverluste: 1 Metadaten fehlen/nicht auswertbar')
+      expect(buildNightlyReport(args).matcherLoss.adapters.youtube.sourceScreeningCounts['video-content-type-risk']).toBe(1)
+      payload.adapters.youtube.byReason['video-content-type-risk']=99
+      expect(buildNightlyReport(args).matcherLoss.adapters.youtube.sourceScreeningCounts).toBeUndefined()
+    }finally{await rm(out,{recursive:true,force:true})}
+  })
   it('writes independent adapter files and only same-run counts to the chain report',async()=>{
     const out=await mkdtemp(join(tmpdir(),'moviehub-loss-'))
     try {

@@ -95,6 +95,13 @@ describe('G2 curated playlist exact IDs -> TMDB-only identity hypotheses', () =>
     expect(JSON.stringify(result.membershipAudit)).not.toContain(available.videoTitle)
     expect(JSON.stringify(result.membershipAudit)).not.toContain(available.videoId)
   })
+  it('retains known screening reasons without attempting TMDB requests',async()=>{
+    const rejected={...available,screened:false,status:'review-screening-rejected',screeningRejectionReason:'video-content-type-risk'}
+    const tmdbGet=vi.fn()
+    const result=await runCuratedTmdbMembership({audit:qa([rejected]),publicIndex:idx(),tmdbGet,now:()=>AT})
+    expect(result.rows[0]).toMatchObject({screeningRejectionReason:'video-content-type-risk',matchStatus:'review-no-eligible-video-details'})
+    expect(tmdbGet).not.toHaveBeenCalled()
+  })
   it('sends only the extracted movie name to live TMDB search, without publishing a speculative match',async()=>{
     const movie=vi.fn(async(path,params)=>{
       if(path==='/search/movie'){

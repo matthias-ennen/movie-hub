@@ -101,6 +101,20 @@ describe('G2 exactly two curated YouTube playlists', () => {
     expect(result.playlistSummaries[0].fullyScanned).toBe(false)
     expect(result.publicationPermitted).toBe(false)
   })
+  it('retains the source screening rejection when title metadata is present',async()=>{
+    const original=fixture()
+    const youtubeApi=async(endpoint,args)=>{
+      const result=await original(endpoint,args)
+      if(endpoint==='videos'){
+        result.items[0].snippet.title='Feature Film Trailer'
+        result.items.pop()
+      }
+      return result
+    }
+    const result=await runTwoCuratedPlaylistAudit({playlists,youtubeApi})
+    expect(result.candidates[0]).toMatchObject({screened:false,status:'review-screening-rejected',screeningRejectionReason:'video-content-type-risk'})
+    expect(result.candidates[2]).toMatchObject({screened:false,status:'review-video-missing-or-private',screeningRejectionReason:null})
+  })
 
   it('never calls search or TMDB and cannot claim rent/buy or free verified', async () => {
     const result = await runTwoCuratedPlaylistAudit({ playlists, youtubeApi: fixture() })

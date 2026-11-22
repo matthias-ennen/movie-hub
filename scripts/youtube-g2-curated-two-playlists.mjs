@@ -188,6 +188,7 @@ export async function runTwoCuratedPlaylistAudit({
       verifiedOfferType: null,
       youtubeWatchUrl: video?.watchUrl || null,
       status: disposition, screened: video?.screening?.eligible === true,
+      screeningRejectionReason: video?.screening?.rejectionReason ?? null,
       titleRef: null, accepted: false,
       toImport: false, playbackRoute: null,
     }
