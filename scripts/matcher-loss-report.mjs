@@ -6,6 +6,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { projectYoutubeEpisodePlaylistHints } from './publish-youtube-episode-catalog-live.mjs'
 import { XMLTV_REVIEWED_STATIONS } from '../src/sources/xmltv/xmltvStationMappings.js'
+import { validatedXmltvTypeLossCounts } from './xmltv-type-loss-diagnostics.mjs'
 
 export const LOSS_DIR = 'artifacts/matcher-loss-report'
 const INPUT = 'artifacts/matcher-loss-input'
@@ -103,10 +104,12 @@ export function xmltvLoss(input, stageStatus) {
   const exact = input.lossReasons && XML_DETAIL_REASONS.every(k => count(input.lossReasons[k]) !== null) &&
     XML_DETAIL_REASONS.reduce((n,k) => n + input.lossReasons[k],0) === input.selected - input.matched
     ? Object.fromEntries(XML_DETAIL_REASONS.map(k=>[k,input.lossReasons[k]])) : null
+  const unclassifiedTypeLossCounts = validatedXmltvTypeLossCounts(input.unclassifiedTypeLossCounts, sum('unclassified'))
   return { adapter: 'xmltv', stageStatus, status: 'counts-only-rights-restricted',
     unit: 'source-broadcast-row', total: input.selected, processed: input.selected,
     matched: input.matched, unprocessed: 0, lossCount: input.selected - input.matched, validatedSources:input.validatedSources,
     byReason: exact ?? Object.fromEntries(XML_REASONS.map(k => [k,sum(k)])),
+    ...(unclassifiedTypeLossCounts ? { unclassifiedTypeLossCounts } : {}),
     stations: Object.fromEntries(stationRows.map(([k,row]) => [k,Object.fromEntries(
       ['selected','accepted',...XML_REASONS].map(f => [f,row[f]]))])), rows: [],
     resolverDiagnostics:Object.fromEntries(['localConflicts','invalidLocal','cacheAmbiguousRows',
@@ -175,7 +178,8 @@ export async function writeMatcherLossReport({ env = process.env, input = readFi
   const summary = { kind:'moviehub-matcher-loss-summary',schemaVersion:1,run,generatedAt,
     adapters: Object.fromEntries(adapters.map(a => [a.adapter,{ status:a.status, total:a.total,
       processed:a.processed, matched:a.matched, unprocessed:a.unprocessed, lossCount:a.lossCount,
-      titleRows:a.rows.length, byReason:a.byReason, byCategory:a.byCategory ?? {} }])) }
+      titleRows:a.rows.length, byReason:a.byReason, byCategory:a.byCategory ?? {},
+      ...(a.unclassifiedTypeLossCounts ? { unclassifiedTypeLossCounts:a.unclassifiedTypeLossCounts } : {}) }])) }
   await writeFile(`${out}/summary.json`,JSON.stringify(summary,null,2)+'\n',{mode:0o600})
   console.log(JSON.stringify({kind:summary.kind,adapters:Object.fromEntries(adapters.map(a=>[a.adapter,{status:a.status,lossCount:a.lossCount}]))}))
   return summary

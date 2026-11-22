@@ -21,6 +21,7 @@ import {
 
 import { summarizePrivateXmltvRuntimeReadiness } from './xmltv-g3-private-runtime-readiness.mjs'
 import { buildConfirmedAiringHandoff } from './xmltv-confirmed-airing-handoff.mjs'
+import { emptyXmltvTypeLossCounts } from './xmltv-type-loss-diagnostics.mjs'
 
 const DAY = 86_400_000
 const MATCH_BATCH_SIZE = 2_000
@@ -75,6 +76,7 @@ export async function runXmltvG2jPrivateIntegrationPreview(sources, {
     'unclassified_media','no_local_tmdb_candidates','no_candidate','below_threshold','ambiguous_exact_title',
     'ambiguous_margin','tmdb_unmatched','nonexact_match_requires_review','production_year_conflict',
     'projection_rejected','other'].map(k=>[k,0]))
+  const typeLossCounts = emptyXmltvTypeLossCounts()
   const allConfirmedEvents = []
   const sourceCounts = []
   let totalSelected = 0
@@ -118,8 +120,11 @@ export async function runXmltvG2jPrivateIntegrationPreview(sources, {
       )
       matched += batch.counts.accepted
       rejected += batch.counts.rejected
-      if(captureLossReasons) for(const decision of batch.decisions) if(decision.reason!=='accepted')
+      if(captureLossReasons) for(const decision of batch.decisions) if(decision.reason!=='accepted') {
         reasonCounts[Object.hasOwn(reasonCounts,decision.reason)?decision.reason:'other']++
+        if (decision.reason === 'unclassified_media' && Object.hasOwn(typeLossCounts, decision.typeLossReason))
+          typeLossCounts[decision.typeLossReason]++
+      }
       if(captureStationDiagnostics) for(const decision of batch.decisions){
         const station = Object.hasOwn(diagnostics,decision.canonicalStationId) ? diagnostics[decision.canonicalStationId] : null
         if(!station) throw new Error('Invalid XMLTV station diagnostic')
@@ -173,7 +178,7 @@ export async function runXmltvG2jPrivateIntegrationPreview(sources, {
   // memory; the anonymous report does not contain this payload.
   if (captureHandoff) captureHandoff(buildConfirmedAiringHandoff(allConfirmedEvents,{now}))
   if (captureStationDiagnostics) captureStationDiagnostics(diagnostics)
-  if (captureLossReasons) captureLossReasons(reasonCounts)
+  if (captureLossReasons) captureLossReasons(reasonCounts, typeLossCounts)
   return report
 }
 

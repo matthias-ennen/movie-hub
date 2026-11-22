@@ -91,7 +91,11 @@ export async function matchXmltvLocalCandidates(candidates, {
     if (!type) {
       // Never override explicit contradictory metadata. Only a verified same
       // broadcast may recover type and identity without another TMDB lookup.
-      if (peerAiringFor && !hasConflictingXmltvType(candidate)) {
+      const conflict = hasConflictingXmltvType(candidate)
+      let typeLossReason = conflict ? 'explicitTypeConflict' : !peerAiringFor ? 'peerResolverUnavailable'
+        : (Array.isArray(candidate.categories) && candidate.categories.some(value => text(value)))
+          ? 'noConfirmedPeerUnclassifiedCategory' : 'noConfirmedPeerNoCategory'
+      if (peerAiringFor && !conflict) {
         const peer = peerAiringFor(candidate)
         const event = peer && projectConfirmedXmltvBroadcastEvent(candidate, {
           ...peer, accepted: true, confidence: null, reason: 'confirmed-peer-same-broadcast-v1',
@@ -102,8 +106,9 @@ export async function matchXmltvLocalCandidates(candidates, {
             mediaType:event.titleRef.mediaType })
           continue
         }
+        if (peer) typeLossReason = 'peerProjectionRejected'
       }
-      decisions.push(basicDiagnostic(candidate, 'unclassified_media'))
+      decisions.push({ ...basicDiagnostic(candidate, 'unclassified_media'), typeLossReason })
       continue
     }
     const local = await localCandidatesFor(candidate, type)
