@@ -13,7 +13,7 @@ const identity=v=>positive(v?.tmdbId)&&['movie','series'].includes(type(v.type))
 const text=v=>typeof v==='string'&&v.trim()
 
 export async function auditJoynUntypedPeers({unresolvedPrograms,stationMapping,waipuTitles,waipuIndex,now,
-  readSeasonShard,localTitles,localCandidatesFor}={}) {
+  readSeasonShard,localTitles,localCandidatesFor,onStrongAgainstKnownFilm,unit='uniqueProgramFirstAiring'}={}) {
   if(!Array.isArray(unresolvedPrograms)||unresolvedPrograms.length>200000||!Array.isArray(localTitles)||
     typeof readSeasonShard!=='function'||typeof localCandidatesFor!=='function')return {status:'unavailable'}
   const index=buildJoynWaipuPeerIndex({stationMapping,waipuTitles,waipuIndex,now})
@@ -26,7 +26,7 @@ export async function auditJoynUntypedPeers({unresolvedPrograms,stationMapping,w
     if(!metadata.has(id))metadata.set(id,[])
     metadata.get(id).push(title)
   }
-  const counts={status:'ready',unit:'uniqueProgramFirstAiring',untyped:0,exactPeerMovie:0,exactPeerSeries:0,
+  const counts={status:'ready',unit,untyped:0,exactPeerMovie:0,exactPeerSeries:0,
     missingOrAmbiguousEpisodeRef:0,missingOrInvalidEpisodeMetadata:0,missingDescription:0,weakDescription:0,
     competingEpisodeDescription:0,uniqueStrongDescription:0,otherOriginalReason:0,missingCompetingIdentity:0,
     missingCompetingMetadata:0,closeCompetingDescription:0,noSevereRuntimeConflict:0,strongAgainstKnownFilm:0}
@@ -67,11 +67,12 @@ export async function auditJoynUntypedPeers({unresolvedPrograms,stationMapping,w
       counts.closeCompetingDescription++;continue
     }
     const duration=(Date.parse(row.endTime)-Date.parse(row.startTime))/60_000
-    if(!Number.isFinite(duration)||duration<=0||works.some(rows=>{
-      const runtime=rows.find(w=>Number.isFinite(w.runtimeMinutes)&&w.runtimeMinutes>0).runtimeMinutes
-      return runtime<60||duration>runtime/2||runtime-duration<30
-    })){counts.noSevereRuntimeConflict++;continue}
+    const runtimes=works.map(rows=>rows.find(w=>Number.isFinite(w.runtimeMinutes)&&w.runtimeMinutes>0).runtimeMinutes)
+    if(!Number.isFinite(duration)||duration<=0||runtimes.some(runtime=>runtime<60||duration>runtime/2||runtime-duration<30)){
+      counts.noSevereRuntimeConflict++;continue
+    }
     counts.strongAgainstKnownFilm++
+    if(typeof onStrongAgainstKnownFilm==='function')onStrongAgainstKnownFilm(row,episode,runtimes)
   }
   return counts
 }

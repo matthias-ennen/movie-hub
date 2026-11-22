@@ -7,6 +7,7 @@ import { auditJoynMovieRuntime } from './joyn-runtime-conflict-audit.mjs'
 import { auditJoynEpisodeConflicts } from './joyn-episode-conflict-audit.mjs'
 import { auditJoynUntypedPeers } from './joyn-untyped-peer-audit.mjs'
 import { planJoynAiringConflicts } from './joyn-airing-conflict-plan.mjs'
+import { planJoynUntypedAirings } from './joyn-untyped-airing-plan.mjs'
 import { episodeReference, mergeEpisodeReferences } from '../src/catalog/episodeContext.js'
 import { summarizeJoynClassificationCoverage } from './joyn-classification-coverage.mjs'
 import { isTrustedCentralNightlyEvent } from './trusted-central-nightly-event.mjs'
@@ -1125,6 +1126,7 @@ export async function runJoynAdapterDiagnostic({
   // release measures readiness only; neither the original cache nor publication
   // receives the proposed replacement. No network lookup is permitted here.
   let airingConflictPlan = null
+  let untypedAiringPlan = null
   if (fullHorizon && isTrustedCentralNightlyEvent(process.env)) {
     try {
       const records = [], sourceEpisodes = new Map()
@@ -1139,21 +1141,30 @@ export async function runJoynAdapterDiagnostic({
           sourceEpisodes.set(event.eventId, mergeEpisodeReferences(episodeReference(candidate), episodeReference(algolia)))
         }
       }
-      const plan = await planJoynAiringConflicts({ envelope: { sourceId: 'joyn', sourceStatus: 'healthy', records },
-        localTitles: [...catalog.titles, ...waipuTitles.entries, ...previousJoynTitles.entries], sourceEpisodes,
-        stationMapping, waipuTitles, waipuIndex, now, programDiagnostics, cachedProgramIds,
-        canReuseLocalSeriesMetadata: async tmdbId => {
-          const metadata = await enrichLiveTitleMetadata([{ type: 'series', tmdbId, airings: [] }], {
-            providerId: 'joyn', catalogTitles: catalog.titles, cachedTitles: sharedMetadata,
-            cacheMaxAgeDays: Number(process.env.JOYN_TMDB_METADATA_MAX_AGE_DAYS || 30),
-            changedTitleKeys: tmdbChangedTitleTimes(await readTmdbChangeSet()),
-            loadTitleMetadata: null,
-          })
-          return metadata.metrics.complete === 1 && metadata.metrics.fetched === 0
-        },
-        readSeasonShard: bucket => readJson(resolve(root, `public/series-details/${bucket}.json`), null) })
-      airingConflictPlan = plan.summary
-    } catch { airingConflictPlan = { status: 'unavailable' } }
+      const localTitles = [...catalog.titles, ...waipuTitles.entries, ...previousJoynTitles.entries]
+      const canReuseLocalSeriesMetadata = async tmdbId => {
+        const metadata = await enrichLiveTitleMetadata([{ type: 'series', tmdbId, airings: [] }], {
+          providerId: 'joyn', catalogTitles: catalog.titles, cachedTitles: sharedMetadata,
+          cacheMaxAgeDays: Number(process.env.JOYN_TMDB_METADATA_MAX_AGE_DAYS || 30),
+          changedTitleKeys: tmdbChangedTitleTimes(await readTmdbChangeSet()),
+          loadTitleMetadata: null,
+        })
+        return metadata.metrics.complete === 1 && metadata.metrics.fetched === 0
+      }
+      const readSeasonShard = bucket => readJson(resolve(root, `public/series-details/${bucket}.json`), null)
+      try {
+        const plan = await planJoynAiringConflicts({ envelope: { sourceId: 'joyn', sourceStatus: 'healthy', records },
+          localTitles, sourceEpisodes, stationMapping, waipuTitles, waipuIndex, now, programDiagnostics, cachedProgramIds,
+          canReuseLocalSeriesMetadata, readSeasonShard })
+        airingConflictPlan = plan.summary
+      } catch { airingConflictPlan = { status:'unavailable' } }
+      try {
+        const untyped = await planJoynUntypedAirings({ mapped,records,programDiagnostics,now,observedAt:generatedAt,
+          stationMapping,waipuTitles,waipuIndex,localTitles,localCandidatesFor:candidatesFor,
+          canReuseLocalSeriesMetadata,readSeasonShard })
+        untypedAiringPlan = untyped.summary
+      } catch { untypedAiringPlan = { status:'unavailable' } }
+    } catch { airingConflictPlan = { status: 'unavailable' }; untypedAiringPlan = { status:'unavailable' } }
   }
 
   // Title matching (including match-cache hits) has finished. Optional episode
@@ -1449,6 +1460,7 @@ export async function runJoynAdapterDiagnostic({
       ...(airingConflictPlan ? {airingConflictPlan} : {}),
       ...(classificationCoverage ? {classificationCoverage} : {}),
       ...(untypedPeerAudit ? {untypedPeerAudit} : {}),
+      ...(untypedAiringPlan ? {untypedAiringPlan} : {}),
     },
     playback: playbackCoverage,
     output: {

@@ -5,6 +5,13 @@ import {
 } from '../scripts/report-workflow-summary.mjs'
 
 describe('kompakter Workflow-Datenbericht', () => {
+  it('separates per-airing untyped shadow proposals from matched programs',()=>{
+    const joynDiagnostic={matching:{matchedPrograms:100,untypedAiringPlan:{status:'ready',eligible:2,strongAgainstKnownFilm:4,applied:0,blocked:{possibleSplit:1,sourceEpisodeConflict:1,duplicateAiring:0,missingPlaybackRoute:0,newMetadataDemand:0}}}}
+    const row=status=>buildWorkflowSummary({steps:{joynCatalog:status},joynDiagnostic}).rows.find(r=>r.area==='Joyn-Suchqualität')
+    expect(row('success').stock).toContain('100 zugeordnete Programme')
+    expect(row('success').open).toContain('2 technisch zulässig von 4 starken Indizien · 1 mögliche Teilungen · 1 Quellenkonflikte')
+    expect(row('failure').open).not.toContain('Typlose Ausstrahlungen')
+  })
   it('reports untyped peer evidence only as current QA, not new matches',()=>{
     const joynDiagnostic={matching:{matchedPrograms:100,untypedPeerAudit:{status:'ready',exactPeerSeries:46,exactPeerMovie:7,uniqueStrongDescription:4,strongAgainstKnownFilm:2,missingCompetingIdentity:2,missingCompetingMetadata:0}}}
     const row=status=>buildWorkflowSummary({steps:{joynCatalog:status},joynDiagnostic}).rows.find(r=>r.area==='Joyn-Suchqualität')

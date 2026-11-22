@@ -282,6 +282,10 @@ export function buildWorkflowSummary({
   const joynUntypedPeerSummary = untypedPeer?.status === 'ready'
     ? ` · Typlose Programme (QA, erste Ausstrahlung): ${measured(untypedPeer.exactPeerSeries)} Serien- / ${measured(untypedPeer.exactPeerMovie)} Film-Peers · ${measured(untypedPeer.uniqueStrongDescription)} eindeutige Folgenbeschreibungen · ${measured(untypedPeer.strongAgainstKnownFilm)} starke Indizien gegen bekannte Filmkandidaten · ${measured(untypedPeer.missingCompetingIdentity)} nicht abschließend prüfbare Konkurrenzidentitäten · ${measured(untypedPeer.missingCompetingMetadata)} fehlende Konkurrenzmetadaten · keine Zuordnung geändert`
     : untypedPeer ? ' · Typlose Programme (QA): nicht verfügbar' : ''
+  const untypedPlan = steps.joynCatalog === 'success' ? joynMatching.untypedAiringPlan : null
+  const joynUntypedPlanSummary = untypedPlan?.status === 'ready'
+    ? ` · Typlose Ausstrahlungen (Shadow): ${measured(untypedPlan.eligible)} technisch zulässig von ${measured(untypedPlan.strongAgainstKnownFilm)} starken Indizien · ${measured(untypedPlan.blocked?.possibleSplit)} mögliche Teilungen · ${measured(untypedPlan.blocked?.sourceEpisodeConflict)} Quellenkonflikte · ${measured(untypedPlan.blocked?.duplicateAiring)} Dubletten · ${measured(untypedPlan.blocked?.missingPlaybackRoute)} ohne Abspielweg · ${measured(untypedPlan.blocked?.newMetadataDemand)} zusätzlicher Metadatenbedarf · ${measured(untypedPlan.applied)} angewendet`
+    : untypedPlan ? ' · Typlose Ausstrahlungen (Shadow): nicht verfügbar' : ''
   const joynPlayback = joynDiagnostic.playback || {}
   const health = joynHealth.run ? joynHealth : joynDiagnostic.sourceHealth || {}
   const runtime = joynIndex.runtime || {}
@@ -450,7 +454,7 @@ export function buildWorkflowSummary({
         status: outcome(steps.joynCatalog),
         stock: steps.joynCatalog === 'failure' ? 'kein neuer veröffentlichter Bestand' : `${measured(joynMatching.matchedPrograms)} zugeordnete Programme`,
         activity: `${measured(joynMatching.rejected?.no_candidate)} ohne Kandidat · ${measured(joynMatching.rejected?.ambiguous_exact_title)} mehrdeutig · ${measured(joynMatching.rejected?.below_threshold)} unter Vertrauensschwelle`,
-        open: `${health.run ? (sourceErrors || '0 technische Quellenfehler') : 'Quellenfehler nicht verfügbar'} · ${health.run ? measured(health.run.retries) : 'nicht verfügbar'} Retries · ${protection}${health.run?.failure ? ' · ' + health.run.failure.code : ''}${responseDiagnostic}${health.run?.pauseWaitMs ? ' · Schutzpause abgewartet' : ''}${joynCacheSummary}${joynPeerSummary}${joynRuntimeSummary}${joynAiringPlanSummary}${joynUntypedPeerSummary}`,
+        open: `${health.run ? (sourceErrors || '0 technische Quellenfehler') : 'Quellenfehler nicht verfügbar'} · ${health.run ? measured(health.run.retries) : 'nicht verfügbar'} Retries · ${protection}${health.run?.failure ? ' · ' + health.run.failure.code : ''}${responseDiagnostic}${health.run?.pauseWaitMs ? ' · Schutzpause abgewartet' : ''}${joynCacheSummary}${joynPeerSummary}${joynRuntimeSummary}${joynAiringPlanSummary}${joynUntypedPeerSummary}${joynUntypedPlanSummary}`,
       },
       {
         area: 'Joyn-Quelldaten',
