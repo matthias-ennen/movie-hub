@@ -11,7 +11,7 @@ const positive=value=>Number.isSafeInteger(value)&&value>0
 const strong=e=>e.overlap>=6&&e.score>=0.22
 
 export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipuTitles,waipuIndex,now,
-  readSeasonShard,programDiagnostics=new Map(),cachedProgramIds}={}) {
+  readSeasonShard,programDiagnostics=new Map(),cachedProgramIds,onUniqueStrong}={}) {
   if(!Array.isArray(severeRows)||severeRows.length>200000||typeof readSeasonShard!=='function'||
     !(programDiagnostics instanceof Map))return {status:'unavailable'}
   const index=buildJoynWaipuPeerIndex({stationMapping,waipuTitles,waipuIndex,now})
@@ -81,6 +81,7 @@ export async function auditJoynEpisodeConflicts({severeRows,stationMapping,waipu
     }
     counts.uniqueStrongDescription++
     counts.uniqueStrongByOriginalDecision[origin]++
+    if(typeof onUniqueStrong==='function')onUniqueStrong(event,episode)
   }
   return counts
 }

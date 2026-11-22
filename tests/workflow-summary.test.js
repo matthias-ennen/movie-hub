@@ -5,6 +5,15 @@ import {
 } from '../scripts/report-workflow-summary.mjs'
 
 describe('kompakter Workflow-Datenbericht', () => {
+  it('reports the current pre-enrichment correction plan without counting proposals as matches', () => {
+    const joynDiagnostic={matching:{matchedPrograms:100,airingConflictPlan:{status:'ready',eligible:9,
+      uniqueStrongDescription:10,blocked:{newMetadataDemand:1,sourceEpisodeConflict:0,duplicateAiring:0},applied:0}}}
+    const row=status=>buildWorkflowSummary({steps:{joynCatalog:status},joynDiagnostic}).rows.find(r=>r.area==='Joyn-Suchqualität')
+    expect(row('success').stock).toContain('100 zugeordnete Programme')
+    expect(row('success').open).toContain('9 freigabefähige Ausstrahlungen von 10 eindeutigen Vorschlägen · 1 zusätzlicher Metadatenbedarf')
+    expect(row('success').open).toContain('0 angewendet')
+    expect(row('failure').open).not.toContain('Film/Serien-Korrektur')
+  })
   it('reports strong film runtime conflicts only as current QA and not as match losses',()=>{
     const joynDiagnostic={matching:{matchedPrograms:1000,runtimeConflictAudit:{status:'ready',movieAirings:100,severeRuntimeConflict:20,severeDistinctWorks:4,possibleAdjacentSplitAirings:6,recurringDistinctDescriptionAirings:10,runtimeMissing:1}}}
     const row=status=>buildWorkflowSummary({steps:{joynCatalog:status},joynDiagnostic}).rows.find(r=>r.area==='Joyn-Suchqualität')

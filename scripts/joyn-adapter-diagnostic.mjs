@@ -5,6 +5,8 @@ import { normalizeWaipuText } from './waipu-program-classifier.mjs'
 import { auditJoynWaipuPeerAirings } from './joyn-peer-airing-audit.mjs'
 import { auditJoynMovieRuntime } from './joyn-runtime-conflict-audit.mjs'
 import { auditJoynEpisodeConflicts } from './joyn-episode-conflict-audit.mjs'
+import { planJoynAiringConflicts } from './joyn-airing-conflict-plan.mjs'
+import { episodeReference, mergeEpisodeReferences } from '../src/catalog/episodeContext.js'
 import { summarizeJoynClassificationCoverage } from './joyn-classification-coverage.mjs'
 import { isTrustedCentralNightlyEvent } from './trusted-central-nightly-event.mjs'
 import { localTmdbCandidates } from './waipu-live-catalog.mjs'
@@ -1118,6 +1120,41 @@ export async function runJoynAdapterDiagnostic({
     ...matchingCounters(), matchCacheDiagnostics: matchCache.diagnosticCounters(),
   })
 
+  // #885: calculate the exact airing correction before episode enrichment. This
+  // release measures readiness only; neither the original cache nor publication
+  // receives the proposed replacement. No network lookup is permitted here.
+  let airingConflictPlan = null
+  if (fullHorizon && isTrustedCentralNightlyEvent(process.env)) {
+    try {
+      const records = [], sourceEpisodes = new Map()
+      for (const { candidate, channelId } of mapped) {
+        const decision = decisions.get(candidate.joynProgramId)
+        if (decision?.status !== 'matched') continue
+        const event = mapJoynCandidateToBroadcastEvent(candidate, decision.match, { channelId, observedAt: generatedAt })
+        if (!event || Date.parse(event.endAt) <= now) continue
+        records.push(event)
+        if (event.titleRef.mediaType === 'movie') {
+          const algolia = programDiagnostics.get(candidate.joynProgramId)?.joynClassification?.algolia
+          sourceEpisodes.set(event.eventId, mergeEpisodeReferences(episodeReference(candidate), episodeReference(algolia)))
+        }
+      }
+      const plan = await planJoynAiringConflicts({ envelope: { sourceId: 'joyn', sourceStatus: 'healthy', records },
+        localTitles: [...catalog.titles, ...waipuTitles.entries, ...previousJoynTitles.entries], sourceEpisodes,
+        stationMapping, waipuTitles, waipuIndex, now, programDiagnostics, cachedProgramIds,
+        canReuseLocalSeriesMetadata: async tmdbId => {
+          const metadata = await enrichLiveTitleMetadata([{ type: 'series', tmdbId, airings: [] }], {
+            providerId: 'joyn', catalogTitles: catalog.titles, cachedTitles: sharedMetadata,
+            cacheMaxAgeDays: Number(process.env.JOYN_TMDB_METADATA_MAX_AGE_DAYS || 30),
+            changedTitleKeys: tmdbChangedTitleTimes(await readTmdbChangeSet()),
+            loadTitleMetadata: null,
+          })
+          return metadata.metrics.complete === 1 && metadata.metrics.fetched === 0
+        },
+        readSeasonShard: bucket => readJson(resolve(root, `public/series-details/${bucket}.json`), null) })
+      airingConflictPlan = plan.summary
+    } catch { airingConflictPlan = { status: 'unavailable' } }
+  }
+
   // Title matching (including match-cache hits) has finished. Optional episode
   // enrichment must not consume the budget needed to identify TV titles.
   let episodeEnrichment
@@ -1403,6 +1440,7 @@ export async function runJoynAdapterDiagnostic({
       ...(peerAudit ? {peerAudit} : {}),
       ...(runtimeConflictAudit ? {runtimeConflictAudit} : {}),
       ...(episodeConflictAudit ? {episodeConflictAudit} : {}),
+      ...(airingConflictPlan ? {airingConflictPlan} : {}),
       ...(classificationCoverage ? {classificationCoverage} : {}),
     },
     playback: playbackCoverage,
