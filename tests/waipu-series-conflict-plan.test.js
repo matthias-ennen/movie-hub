@@ -27,7 +27,7 @@ describe('Waipu series conflict shadow plan',()=>{
     const {plan,input}=setup(); const data=conflict(),before=structuredClone(data)
     expect(await plan.inspect(data)).toEqual({type:'series',tmdbId:2,episodeTmdbId:21,seasonNumber:1,episodeNumber:1,title:'Der Adler'})
     await plan.inspect(data)
-    expect(plan.summary()).toEqual({status:'ready',mode:'shadow',conflicts:2,structural:2,eligible:2,renumberedEligible:0,applied:0,blocked:{}})
+    expect(plan.summary()).toEqual({status:'ready',mode:'shadow',conflicts:2,structural:2,eligible:2,renumberedEligible:0,decoratedEligible:0,applied:0,blocked:{}})
     expect(input.readSeasonShard).toHaveBeenCalledTimes(1);expect(input.canReuseLocalSeriesMetadata).toHaveBeenCalledTimes(1)
     expect(data).toEqual(before);expect(JSON.stringify(plan.summary())).not.toContain('Heidi')
   })
@@ -58,7 +58,7 @@ describe('Waipu series conflict shadow plan',()=>{
     await plan.inspect(conflict(grid,detail,[{...grid,programId:'p1',gridGenre:grid.genre},{...grid,programId:'p1',gridGenre:grid.genre,seriesId:'wrong'}]))
     expect(plan.summary().blocked).toEqual({sourceConflict:2,previousEpisodeConflict:1,sourceEpisodeConflict:1})
   })
-  it('rejects decorated, duplicate, missing or wrong canonical episodes and metadata demand',async()=>{
+  it('rejects duplicate, missing or wrong canonical episodes and metadata demand',async()=>{
     const wrong=setup({readSeasonShard:async()=>({...shard,entries:[{...shard.entries[0],episodes:[{...episode,title:'Ganz anders'}]}]})}).plan
     await wrong.inspect(conflict());expect(wrong.summary().blocked).toEqual({canonicalTitleConflict:1})
     const duplicate=setup({readSeasonShard:async()=>({...shard,entries:[{...shard.entries[0],episodes:[episode,{...episode,tmdbId:22,episodeNumber:2}]}]})}).plan
@@ -68,7 +68,7 @@ describe('Waipu series conflict shadow plan',()=>{
     const metadata=setup({canReuseLocalSeriesMetadata:async()=>false}).plan
     await metadata.inspect(conflict());expect(metadata.summary().blocked).toEqual({newMetadataDemand:1})
   })
-  it('blocks a previous source-series collision, ambiguous reference and decorated episode title',async()=>{
+  it('blocks a previous source-series collision and ambiguous reference',async()=>{
     const {input}=setup()
     input.previousTitles.entries.push({type:'series',tmdbId:3,title:'Anders',airings:[{seriesId:'source-2'}]})
     input.previousTitles.count=2;input.previousIndex.counts={titles:2,broadcasts:2}
@@ -77,10 +77,23 @@ describe('Waipu series conflict shadow plan',()=>{
     const ambiguous=setup();ambiguous.input.previousTitles.entries[0].airings.push({...previous.airings[0],episodeNumber:2})
     ambiguous.input.previousIndex.counts.broadcasts=2;plan=createWaipuSeriesConflictPlan(ambiguous.input);await plan.inspect(conflict())
     expect(plan.summary().blocked).toEqual({previousEpisodeConflict:1})
-    const decorated=setup(),title='Der Adler - S1 F1 - Heidi'
-    decorated.input.previousTitles.entries[0].airings[0].episodeTitle=title
-    plan=createWaipuSeriesConflictPlan(decorated.input);await plan.inspect(conflict({...grid,episodeTitle:title},{...detail,episodeTitle:title}))
-    expect(plan.summary().blocked).toEqual({canonicalTitleConflict:1})
+  })
+  it('accepts the observed suffix only with matching canonical number, series and unique precise title',async()=>{
+    async function check(title,overrides={},gridTitle=title,detailTitle=title){
+      const {input}=setup(overrides);input.previousTitles.entries[0].airings[0].episodeTitle=title
+      const plan=createWaipuSeriesConflictPlan(input),g={...grid,episodeTitle:gridTitle},d={...detail,episodeTitle:detailTitle}
+      const result=await plan.inspect(conflict(g,d)),summary=plan.summary()
+      return {result,summary}
+    }
+    const exact='Der Adler - S1 F1 - Heidi',success=await check(exact)
+    expect(success.result).toEqual({type:'series',tmdbId:2,episodeTmdbId:21,seasonNumber:1,episodeNumber:1,title:'Der Adler'})
+    expect(success.summary).toMatchObject({eligible:1,decoratedEligible:1,renumberedEligible:0,applied:0})
+    for(const title of ['Der Adler - S2 F1 - Heidi','Der Adler - S1 F2 - Heidi','Der Adler - S1 F1 - Andere Serie','Der Adler - Heidi','Der Adler S1 F1 Heidi','Der Adler | Heidi – Folge 1','Folge 1 - S1 F1 - Heidi']){
+      const {result,summary}=await check(title);expect(result).toBeNull();expect(summary.decoratedEligible).toBe(0)
+    }
+    expect((await check(exact,{},exact,'Der Adler S1 F1 Heidi')).result).toBeNull()
+    expect((await check(exact,{readSeasonShard:async()=>({...shard,entries:[{...shard.entries[0],episodes:[episode,{...episode,tmdbId:22,episodeNumber:2}]}]})})).result).toBeNull()
+    expect((await check(exact,{readSeasonShard:async()=>({...shard,entries:[{...shard.entries[0],episodes:[{...episode,episodeNumber:2}]}]})})).result).toBeNull()
   })
   it('fails closed for stale/incomplete previous publications',async()=>{
     const {input}=setup();const plan=createWaipuSeriesConflictPlan({...input,now:now+2*86400000})
@@ -101,5 +114,6 @@ describe('Waipu series conflict shadow plan',()=>{
     const row=buildWorkflowSummary({steps:{waipuCatalog:'success'},waipuIndex:result.index}).rows.find(r=>r.area==='Waipu → TMDB')
     expect(row.open).toContain('1 technisch zulässige von 1 Konflikten');expect(row.open).toContain('0 angewendet')
     expect(row.open).toContain('0 mit abweichender Anbieter-Folgennummer')
+    expect(row.open).toContain('0 mit bestätigtem Folgentitel-Zusatz')
   })
 })
