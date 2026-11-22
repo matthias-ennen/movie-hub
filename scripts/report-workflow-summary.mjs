@@ -248,7 +248,7 @@ export function buildWorkflowSummary({
   const waipuMetrics = waipuIndex.metrics || {}
   const waipuConflictPlan = steps.waipuCatalog === 'success' ? waipuMetrics.seriesConflictPlan : null
   const waipuConflictSummary = waipuConflictPlan?.status === 'ready'
-    ? ` · Film/Serien-Korrektur (Shadow): ${measured(waipuConflictPlan.eligible)} technisch zulässige von ${measured(waipuConflictPlan.conflicts)} Konflikten · ${measured(waipuConflictPlan.structural)} mit Strukturbelegen${Number.isSafeInteger(waipuConflictPlan.renumberedEligible)?` · ${measured(waipuConflictPlan.renumberedEligible)} mit abweichender Anbieter-Folgennummer`:''} · ${number(Object.values(waipuConflictPlan.blocked || {}).reduce((sum,count)=>sum+integer(count),0))} zurückgestellt · ${measured(waipuConflictPlan.applied)} angewendet`
+    ? ` · Film/Serien-Korrektur (Shadow): ${measured(waipuConflictPlan.eligible)} technisch zulässige von ${measured(waipuConflictPlan.conflicts)} Konflikten · ${measured(waipuConflictPlan.structural)} mit Strukturbelegen${Number.isSafeInteger(waipuConflictPlan.renumberedEligible)?` · ${measured(waipuConflictPlan.renumberedEligible)} mit abweichender Anbieter-Folgennummer`:''}${Number.isSafeInteger(waipuConflictPlan.decoratedEligible)?` · ${measured(waipuConflictPlan.decoratedEligible)} mit bestätigtem Folgentitel-Zusatz`:''} · ${number(Object.values(waipuConflictPlan.blocked || {}).reduce((sum,count)=>sum+integer(count),0))} zurückgestellt · ${measured(waipuConflictPlan.applied)} angewendet`
     : waipuConflictPlan ? ' · Film/Serien-Korrektur (Shadow): nicht verfügbar' : ''
   const waipuCounts = waipuIndex.counts || {}
   const waipuSources = waipuSourceCoverage(waipuTitles)

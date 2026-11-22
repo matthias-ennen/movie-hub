@@ -38,6 +38,30 @@ function classificationMetrics(raw,w,j,x,steps){
   const xmltv=steps?.xmltvMatch==='success'&&within(x?.combinedMatched,x?.selectedCandidates)&&within(xu,x.selectedCandidates-x.combinedMatched)?{unclassified:xu}:null
   return {waipu,joyn,xmltv}
 }
+// Only current, internally reconciled counts may reach the central report.
+// Proposals are not actual recovered matches. Reject arbitrary keys or text.
+function shadowPlan(plan,total,blockedKeys,optionalKeys=[]){
+  if(plan?.status!=='ready'||plan.mode!=='shadow'||plan.applied!==0||!within(plan.eligible,plan[total])||
+    !plan.blocked||typeof plan.blocked!=='object'||Array.isArray(plan.blocked)||
+    Object.keys(plan.blocked).some(k=>!blockedKeys.includes(k)||count(plan.blocked[k])===null))return null
+  const blocked=Object.fromEntries(blockedKeys.map(k=>[k,plan.blocked[k]??0]))
+  if(sum([plan.eligible,...Object.values(blocked)])!==plan[total])return null
+  const extras=Object.fromEntries(optionalKeys.map(k=>[k,count(plan[k])]))
+  if(Object.values(extras).some(v=>v!==null&&!within(v,plan.eligible))||
+    Object.values(extras).reduce((a,b)=>a+(b??0),0)>plan.eligible)return null
+  return {status:'ready',mode:'shadow',[total]:plan[total],eligible:plan.eligible,applied:0,blocked,...extras}
+}
+function shadowMetrics(raw,w,j,steps){
+  const waipu=steps?.waipu==='success'&&w?.fresh===true?shadowPlan(raw?.waipu,'conflicts',
+    ['insufficientStructure','sourceConflict','workIdentity','seriesIdConflict','sourceEpisodeConflict','previousEpisodeConflict','missingCanonicalEpisode','canonicalTitleConflict','newMetadataDemand'],['renumberedEligible','decoratedEligible']):null
+  const joynFresh=steps?.joyn==='success'&&j?.fresh===true
+  const joynMatched=joynFresh?shadowPlan(raw?.joynMatched,'uniqueStrongDescription',
+    ['duplicateAiring','sourceEpisodeConflict','newMetadataDemand']):null
+  const joynUntyped=joynFresh?shadowPlan(raw?.joynUntyped,'strongAgainstKnownFilm',
+    ['possibleSplit','sourceEpisodeConflict','duplicateAiring','missingPlaybackRoute','newMetadataDemand']):null
+  return {waipu,joynMatched,joynUntyped:joynUntyped&&raw.joynUntyped.unit==='airing'&&within(joynUntyped.strongAgainstKnownFilm,raw.joynUntyped.inspectedUntyped)
+    ?{...joynUntyped,unit:'airing',inspectedUntyped:raw.joynUntyped.inspectedUntyped}:null}
+}
 export async function readJson(p,input=readFile){try{return JSON.parse(await input(p,'utf8'))}catch{return null}}
 export async function writeJson(p,value){await mkdir(dirname(p),{recursive:true});await writeFile(p,JSON.stringify(value)+'\n',{mode:0o600})}
 export function safeObservation(kind,value){
@@ -97,8 +121,11 @@ export function buildDataMetrics(d={},steps={}){
   const classification=classificationMetrics({waipu:wcClass,joyn:jcClass,xmltv:{unclassified:count(d.xmltvMatch?.unclassifiedRows)}},
     {fresh:wFresh,candidates:count(wm?.candidatePrograms),matched:count(wm?.matchedPrograms)},
     {fresh:jFresh,candidates:count(jDiag?.mapped?.uniquePrograms),matched:count(jm?.matchedPrograms)},xm,steps)
+  const freshJoynDiagnostic=jFresh&&iso(j?.generatedAt)!==null&&iso(j.generatedAt)===iso(jDiag?.generatedAt)
+  const matcherShadow=shadowMetrics({waipu:wm?.seriesConflictPlan,joynMatched:jm?.airingConflictPlan,joynUntyped:jm?.untypedAiringPlan},
+    {fresh:wFresh&&!!w},{fresh:freshJoynDiagnostic},steps)
   return {
-    kind:'moviehub-nightly-data-metrics',schemaVersion:1,classification,
+    kind:'moviehub-nightly-data-metrics',schemaVersion:1,classification,matcherShadow,
     steps:Object.fromEntries(['tmdb','waipuSync','waipu','joyn','cacheRestore','cacheSave','xmltvStage','xmltvMatch','xmltvCanonical','xmltvPublish','youtube','tv','canonical','publish'].map(k=>[k,status(steps[k])])),
     tmdb:tmdb?{...tmdb,changedMovies:count(d.tmdbChanges?.fetched?.movie),changedSeries:count(d.tmdbChanges?.fetched?.series),...num(d.searchRun?.index,'addedCount removedCount changedOfferCount'),...num(d.searchRun?.scans,'completed expected capped')}:null,
     waipu:w?{stations:count(w.counts?.stations),titles:count(w.counts?.titles),airings:count(w.counts?.broadcasts),observedAt:iso(w.generatedAt),horizonDays:days(w.horizon?.start,w.horizon?.endExclusive),
@@ -130,6 +157,7 @@ export function sanitizeDataMetrics(v){
   const adapter=x=>x?{...num(x,'stations titles airings candidates matched read inWindow duplicatesRemoved'),observedAt:iso(x.observedAt),fresh:x.fresh===true,matchPercent:percent(x.matchPercent),horizonDays:horizon(x.horizonDays)}:null
   const cache=x=>x?num(x,'actualSearchStarts restoredResponses sharedResponseHits capturedResponses priorRunHits sameRunHits evictedResponses avoidedInitialSearches'):null
   return {kind:v.kind,schemaVersion:1,classification:classificationMetrics(v.classification,v.waipu,v.joyn,match,v.steps),
+    matcherShadow:shadowMetrics(v.matcherShadow,v.waipu,v.joyn,v.steps),
     steps:Object.fromEntries(['tmdb','waipuSync','waipu','joyn','cacheRestore','cacheSave','xmltvStage','xmltvMatch','xmltvCanonical','xmltvPublish','youtube','tv','canonical','publish'].map(k=>[k,status(v.steps?.[k])])),
     tmdb:v.tmdb?num(v.tmdb,'catalog movies series search searchMovies searchSeries completeDetails pendingDetails seasonAvailable seasonRequested changedMovies changedSeries addedCount removedCount changedOfferCount completed expected capped'):null,
     waipu:adapter(v.waipu),joyn:adapter(v.joyn),

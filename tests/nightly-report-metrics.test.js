@@ -19,6 +19,26 @@ const data={
 const qa={youtube:{kind:'moviehub-youtube-g2-bidirectional-coverage-baseline',youtubeFirst:{sourceVideos:10,editorialDirectLinks:4}},waipu:data.waipu,joyn:data.joyn,tv:{kind:'moviehub-tv-runtime-index',titleCount:15,titleShardTitleCount:5,airingCount:20,providers:[]}}
 const run={stages:{gate:'success',discovery:'success',known:'success',firebase:'success'},generatedAt:'2026-11-16T05:00:00Z'}
 describe('detailed counts-only Nightly report',()=>{
+  it('projects only current reconciled shadow counts, never titles or applied matches',()=>{
+    const generatedAt='2026-11-22T05:00:00Z',base={status:'ready',mode:'shadow',applied:0},
+      waipu={...base,conflicts:10,eligible:7,renumberedEligible:2,decoratedEligible:1,blocked:{canonicalTitleConflict:3},title:'PRIVATE_TITLE'},
+      joynMatched={...base,uniqueStrongDescription:5,eligible:4,blocked:{duplicateAiring:1}},
+      joynUntyped={...base,unit:'airing',inspectedUntyped:20,strongAgainstKnownFilm:4,eligible:1,blocked:{possibleSplit:1,missingPlaybackRoute:1,newMetadataDemand:1}},
+      input={...data,waipu:{...data.waipu,metrics:{...data.waipu.metrics,seriesConflictPlan:waipu}},
+        joyn:{...data.joyn,generatedAt},joynDiagnostic:{...data.joynDiagnostic,generatedAt,matching:{...data.joynDiagnostic.matching,airingConflictPlan:joynMatched,untypedAiringPlan:joynUntyped}}}
+    const m=buildDataMetrics(input,steps),report=buildNightlyReport({...run,sourceData:{...qa,dataMetrics:m}})
+    expect(report.dataMetrics.matcherShadow).toMatchObject({waipu:{eligible:7,renumberedEligible:2,decoratedEligible:1},joynMatched:{eligible:4},joynUntyped:{eligible:1,inspectedUntyped:20}})
+    expect(report.dataMetrics.waipu.matched).toBe(80);expect(report.dataMetrics.joyn.matched).toBe(50)
+    const md=nightlyMarkdown(report)
+    expect(md).toContain('7 von 10 Konflikten technisch zulässig; 2 abweichende Anbieter-Folgennummern, 1 bestätigte Folgentitel-Zusätze; 0 angewendet')
+    expect(md).toContain('1 von 4 starken Indizien technisch zulässig (von 20 geprüften typfreien Ausstrahlungen)')
+    expect(JSON.stringify(report)).not.toContain('PRIVATE_TITLE')
+    expect(buildDataMetrics(input,{...steps,joyn:'failure',waipu:'failure'}).matcherShadow).toEqual({waipu:null,joynMatched:null,joynUntyped:null})
+    expect(buildDataMetrics({...input,joynDiagnostic:{...input.joynDiagnostic,generatedAt:'2026-11-21T05:00:00Z'}},steps).matcherShadow.joynUntyped).toBeNull()
+    expect(sanitizeDataMetrics({...m,matcherShadow:{...m.matcherShadow,waipu:{...m.matcherShadow.waipu,eligible:9}}}).matcherShadow.waipu).toBeNull()
+    expect(sanitizeDataMetrics({...m,matcherShadow:{...m.matcherShadow,joynUntyped:{...m.matcherShadow.joynUntyped,blocked:{PRIVATE_TITLE:3}}}}).matcherShadow.joynUntyped).toBeNull()
+    expect(sanitizeDataMetrics({...m,matcherShadow:{...m.matcherShadow,joynMatched:{...m.matcherShadow.joynMatched,applied:1}}}).matcherShadow.joynMatched).toBeNull()
+  })
   it('keeps units separate and calculates actual matching ratios and fallback baseline',()=>{
     const m=buildDataMetrics(data,steps)
     expect(m.tmdb).toMatchObject({catalog:750,series:250,changedSeries:20})
