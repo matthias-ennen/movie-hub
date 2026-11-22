@@ -57,6 +57,26 @@ describe('Nightly matcher loss reports',()=>{
     expect(JSON.stringify(r)).not.toContain('private title')
     expect(xmltvLoss({...xml,stations:{...stations,'private-title':stations[Object.keys(stations)[0]]}},'success').status).toBe('unavailable')
   })
+  it('only exports a reconciled fixed numeric XMLTV breakdown, never a source key',async()=>{
+    const counts={explicitTypeConflict:2,peerResolverUnavailable:0,noConfirmedPeerNoCategory:3,
+      noConfirmedPeerUnclassifiedCategory:xml.selected-5,peerProjectionRejected:0}
+    expect(xmltvLoss({...xml,unclassifiedTypeLossCounts:counts},'success').unclassifiedTypeLossCounts).toEqual(counts)
+    for(const malformed of [{...counts,privateTitle:'RESTRICTED_SOURCE_TITLE_SENTINEL'},{...counts,explicitTypeConflict:1},
+      {...counts,peerResolverUnavailable:-1}]) {
+      const r=xmltvLoss({...xml,unclassifiedTypeLossCounts:malformed},'success')
+      expect(r.unclassifiedTypeLossCounts).toBeUndefined();expect(r.status).toBe('counts-only-rights-restricted')
+      expect(JSON.stringify(r)).not.toContain('RESTRICTED_SOURCE_TITLE_SENTINEL')
+    }
+    const out=await mkdtemp(join(tmpdir(),'moviehub-xmltv-loss-'))
+    try {
+      const payload=await writeMatcherLossReport({out,env:{GITHUB_RUN_ID:'1234',GITHUB_RUN_ATTEMPT:'2'},
+        input:async p=>{if(p.endsWith('/xmltv.json'))return JSON.stringify({...xml,unclassifiedTypeLossCounts:counts});throw Error('missing')}})
+      const report=buildNightlyReport({stages:{},sourceData:{matcherLoss:payload},runId:'1234',runAttempt:'2'})
+      expect(report.matcherLoss.adapters.xmltv.unclassifiedTypeLossCounts).toEqual(counts)
+      expect(nightlyMarkdown(report)).toContain('XMLTV-Typverluste: 2 widersprüchlich')
+      expect(JSON.stringify(report)).not.toContain('private title')
+    } finally {await rm(out,{recursive:true,force:true})}
+  })
   it('uses final YouTube review decisions, not every intermediate TMDB hypothesis',()=>{
     const r=youtubeLoss(research,queue,{cases:[{videoId:'three',status:'review-no-exact-local-tmdb-episode'}]},null,'success','failure')
     expect(r).toMatchObject({status:'complete',matched:1,lossCount:2})

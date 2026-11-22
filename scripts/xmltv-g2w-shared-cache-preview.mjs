@@ -20,6 +20,7 @@ import { isSafePrivateXmltvRuntimeReadiness } from './xmltv-g3-private-runtime-r
 import { XMLTV_REVIEWED_STATIONS } from '../src/sources/xmltv/xmltvStationMappings.js'
 import { readConfirmedAiringHandoff } from './xmltv-confirmed-airing-handoff.mjs'
 import { createXmltvPeerAiringResolver } from './xmltv-peer-airing-resolver.mjs'
+import { validatedXmltvTypeLossCounts } from './xmltv-type-loss-diagnostics.mjs'
 
 const ROOT = resolve(fileURLToPath(new URL('..',import.meta.url)))
 const SNAPSHOT = 'artifacts/shared-tmdb/private/shared-tmdb-response-cache.json'
@@ -120,12 +121,12 @@ export async function runG2wXmltvSharedCachePreview({root=ROOT,now=Date.now(),co
     throw new Error('G2W_COORDINATOR_OPTIONS_REJECTED')
   const options={stagingReportPath:join(root,'artifacts/xmltv-g2/report.json'),privateRoot:join(root,'artifacts/xmltv-g2/private'),...coordinatorOptions,now}
   const baseline=await runXmltvG2lPrivateAdapterCoordinator({...options,localCandidatesFor:local.localCandidatesFor})
-  let handoff=null,stationDiagnostics=null,lossReasons=null
+  let handoff=null,stationDiagnostics=null,lossReasons=null,typeLossCounts=null
   const combined=await runXmltvG2lPrivateAdapterCoordinator({...options,localCandidatesFor:enhanced.localCandidatesFor,runtimeCatalog:catalog,runtimeSources,
     peerAiringFor:peer?.lookup??null,
     captureHandoff:captureHandoff?value=>{handoff=value}:null,
     captureStationDiagnostics:value=>{stationDiagnostics=value},
-    captureLossReasons:value=>{lossReasons=value}})
+    captureLossReasons:(value,typeLosses)=>{lossReasons=value;typeLossCounts=typeLosses}})
   if(!isSafeXmltvG2lPrivateAdapterReport(baseline)||!isSafeXmltvG2lPrivateAdapterReport(combined)||
     !isSafePrivateXmltvRuntimeReadiness(combined.runtimeReadiness,combined.locallyMatchedCount)||
     combined.runtimeReadiness.runtimeOverlap?.existingSourceCount!==runtimeSources.length||
@@ -148,6 +149,8 @@ export async function runG2wXmltvSharedCachePreview({root=ROOT,now=Date.now(),co
   if(!lossReasons||Object.values(lossReasons).some(n=>!Number.isSafeInteger(n)||n<0)||
     Object.values(lossReasons).reduce((sum,n)=>sum+n,0)!==combined.selectedCandidateCount-combined.locallyMatchedCount)
     lossReasons=null // Loss diagnostics must not alter a successful match.
+  const unclassifiedTypeLossCounts=validatedXmltvTypeLossCounts(typeLossCounts,
+    Object.values(stationDiagnostics).reduce((sum,row)=>sum+row.unclassified,0))
   const c=enhanced.counts(),hits=shared.counts(),extra=combined.locallyMatchedCount-baseline.locallyMatchedCount
   const peerCounts=peer?.counts()??null
   const peerAccepted=(peerCounts?.peerAcceptedMovie??0)+(peerCounts?.peerAcceptedSeries??0)
@@ -173,7 +176,7 @@ export async function runG2wXmltvSharedCachePreview({root=ROOT,now=Date.now(),co
     combinedMergedAirings:combined.mergedAiringsWithXmltvPreview,
     ...c,cacheResponseHits:hits.hits,cacheResponseMisses:hits.misses,
     ...(peerCounts?{peerReconciliation:peerCounts}:{}),
-    runtimeReadiness:combined.runtimeReadiness,stationDiagnostics,lossReasons,
+    runtimeReadiness:combined.runtimeReadiness,stationDiagnostics,lossReasons,unclassifiedTypeLossCounts,
     newTmdbApiRequests:search?.actualSearchStarts??0,
     cacheWrites:search?.saveStatus==='saved'?search.capturedResponses:0,
     apiDistinctKeys:api.distinctKeys??0,apiRepeatedKeys:api.repeatedKeys??0,
@@ -211,7 +214,7 @@ async function main(){
   try { await writeJson('artifacts/matcher-loss-input/xmltv.json', {
     kind:'xmltv-matcher-loss-counts', selected:result.selectedCandidates,
     matched:result.combinedMatched, validatedSources:result.validatedSources,
-    stations:result.stationDiagnostics, lossReasons:result.lossReasons,
+    stations:result.stationDiagnostics, lossReasons:result.lossReasons, unclassifiedTypeLossCounts:result.unclassifiedTypeLossCounts,
     resolverDiagnostics:Object.fromEntries(['localConflicts','invalidLocal','cacheAmbiguousRows',
       'cacheNoExactCandidateRows','apiBudgetMisses','apiFailedRequests','apiStoppedMisses'].map(k=>[k,result[k]])),
   }) } catch { console.warn('XMLTV matcher loss observation unavailable') }

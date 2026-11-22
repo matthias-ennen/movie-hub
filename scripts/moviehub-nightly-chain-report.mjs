@@ -8,6 +8,7 @@ import {readFile,mkdir,writeFile,appendFile} from 'node:fs/promises'
 import {dirname} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {sanitizeDataMetrics,compareNightly,phaseTimings,fetchNightlyJobs,writeJson,berlinDay} from './nightly-report-metrics.mjs'
+import {validatedXmltvTypeLossCounts} from './xmltv-type-loss-diagnostics.mjs'
 
 const OUT='artifacts/moviehub-nightly'
 const source={
@@ -32,7 +33,11 @@ function matcherLossSummary(raw,id,attempt,artifactId){
   const adapters=Object.fromEntries(['waipu','joyn','xmltv','youtube'].map(k=>{
     const a=raw.adapters?.[k]
     if(!a||!lossStatuses.includes(a.status))return [k,null]
-    return [k,{status:a.status,...countFields(a,['total','processed','matched','unprocessed','lossCount','titleRows'])}]
+    const unclassified=n(a.byReason?.unclassified_media??a.byReason?.unclassified)
+    const typeLossCounts=k==='xmltv'&&a.status==='counts-only-rights-restricted'&&unclassified!==null&&n(a.lossCount)!==null&&unclassified<=a.lossCount
+      ?validatedXmltvTypeLossCounts(a.unclassifiedTypeLossCounts,unclassified):null
+    return [k,{status:a.status,...countFields(a,['total','processed','matched','unprocessed','lossCount','titleRows']),
+      ...(typeLossCounts?{unclassifiedTypeLossCounts:typeLossCounts}:{})}]
   }))
   return {artifact:`matcher-loss-report-${id}-${attempt}`,artifactId:n(Number(artifactId))||null,adapters}
 }
@@ -330,6 +335,7 @@ export function nightlyMarkdown(report){
     ...(report.matcherLoss?[
       '- Beobachtete Nichtzuordnungen (ohne Top-N-Limit), getrennt nach Adapter. Artefakt: `'+report.matcherLoss.artifact+'`'+(report.run&&report.matcherLoss.artifactId?' ([Verlustbericht herunterladen]('+report.run.url+'/artifacts/'+report.matcherLoss.artifactId+'))':report.run?' (Upload nicht bestätigt; [Nightly-Artefakte]('+report.run.url+'#artifacts))':' (Upload nicht bestätigt)'),
       ...Object.entries(report.matcherLoss.adapters).map(([k,a])=>'- '+k+': '+(a?`${fmt(a.lossCount)} Nichtzuordnungen, ${fmt(a.titleRows)} Titelzeilen, ${fmt(a.unprocessed)} nicht bearbeitet; ${a.status}`:'nicht verfügbar')),
+      ...(report.matcherLoss.adapters.xmltv?.unclassifiedTypeLossCounts?[(()=>{const t=report.matcherLoss.adapters.xmltv.unclassifiedTypeLossCounts;return `- XMLTV-Typverluste: ${fmt(t.explicitTypeConflict)} widersprüchlich · ${fmt(t.peerResolverUnavailable)} Peer-Prüfung nicht verfügbar · ${fmt(t.noConfirmedPeerNoCategory)} ohne Kategorie und bestätigten Peer · ${fmt(t.noConfirmedPeerUnclassifiedCategory)} unspezifische Kategorie ohne bestätigten Peer · ${fmt(t.peerProjectionRejected)} Peer-Projektion abgelehnt`})()]:[]),
       '- XMLTV: nur anonyme Gründe/Zählwerte gemäß Quellenrechte-Gate; keine Originaltitel. YouTube: Playlist-Zuordnung, Discovery/Rechecks separat oben/unten im Bericht.',
     ]:['- Kein bestätigter Verlustbericht aus diesem Lauf verfügbar.']),'',
     ...timingMarkdown(report.phaseTimings),

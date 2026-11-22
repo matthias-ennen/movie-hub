@@ -165,11 +165,31 @@ describe('G1b bounded reuse of the existing Joyn/TMDB matching decision', () => 
       localCandidatesFor: async () => acceptedMatches('movie'),
     })
     expect(untyped.counts.reasons).toEqual({ unclassified_media: 1 })
+    expect(untyped.decisions[0].typeLossReason).toBe('peerResolverUnavailable')
     const missingZone = candidates('iptv-epg-org', sample().replaceAll(' +0100', ''))
     const result = await matchXmltvLocalCandidates(missingZone, {
       localCandidatesFor: async () => acceptedMatches('movie'),
     })
     expect(result.counts.reasons).toEqual({ ambiguous_timezone: 1 })
+  })
+
+  it('distinguishes unclassified type-loss reasons without changing peer acceptance or starting a lookup', async () => {
+    const input = [
+      ...candidates('iptv-epg-org',sample('ZDF.de','Conflict','<category>Film</category><episode-num system="xmltv_ns">0.2.</episode-num>')),
+      ...candidates('iptv-epg-org',sample('ZDF.de','No category','')),
+      ...candidates('iptv-epg-org',sample('ZDF.de','Generic category','<category>Drama</category>')),
+      ...candidates('iptv-epg-org',sample('ZDF.de','Invalid projection','')),
+      ...candidates('iptv-epg-org',sample('ZDF.de','Confirmed peer','')),
+    ]
+    const checked=[]
+    const result=await matchXmltvLocalCandidates(input,{
+      localCandidatesFor:async()=>{throw new Error('unexpected lookup')},
+      peerAiringFor:c=>{checked.push(c.title);return c.title==='Confirmed peer'?{mediaType:'series',tmdbId:1}:c.title==='Invalid projection'?{mediaType:'series',tmdbId:0}:null},
+    })
+    expect(result.counts).toMatchObject({accepted:1,rejected:4,reasons:{unclassified_media:4}})
+    expect(result.decisions.map(d=>d.typeLossReason)).toEqual(['explicitTypeConflict','noConfirmedPeerNoCategory',
+      'noConfirmedPeerUnclassifiedCategory','peerProjectionRejected',undefined])
+    expect(checked).not.toContain('Conflict')
   })
 
   it('does not resolve same-name different-year works without disambiguating evidence', async () => {
