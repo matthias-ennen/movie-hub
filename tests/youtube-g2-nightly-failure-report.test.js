@@ -140,6 +140,10 @@ describe('anonymized YouTube nightly budget audit after a FAILED research job',(
       ['CAS 412','checkpoint-consistency'],
       ['YOUTUBE_RESEARCH_SEARCH_PREFLIGHT_NOT_TRUSTED','quota-preflight-or-monitoring'],
       ['G2_NIGHTLY_TMDB_HTTP_502','tmdb-source'],
+      ['G2_NIGHTLY_PUBLIC_INDEX_STALE','public-index-stale'],
+      ['G2_NIGHTLY_PUBLIC_INDEX_NOT_TRUSTED','public-index-unavailable-or-invalid'],
+      ['PUBLISHED_INDEX_FETCH_FAILED','public-index-unavailable-or-invalid'],
+      ['PUBLISHED_INDEX_OVERSIZE','public-index-unavailable-or-invalid'],
       ['secret.api.key=sensitive','other-unclassified'],
     ]){
       expect(classifyNightlyFailure(Error(message))).toBe(expected)
