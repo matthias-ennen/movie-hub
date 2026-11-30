@@ -168,6 +168,37 @@ describe('WaipuSyncCoordinator', () => {
     expect(secondClient.getGrid).toHaveBeenCalledTimes(40)
   })
 
+  it('reacquires missing grid files instead of treating the old checkpoint as complete', async () => {
+    const paths = await temporaryPaths()
+    const first = runOptions(paths, clientFixture(), { requestBudget: 4 })
+    await runWaipuSync(first.options)
+    await rm(resolve(paths.cacheRoot, 'grid'), { recursive: true })
+    const client = clientFixture()
+    const next = runOptions(paths, client, { requestBudget: 50, recoveryFirst: true })
+    const result = await runWaipuSync(next.options)
+    expect(result.status).toBe('complete')
+    expect(result.metrics.slotsSkippedByCheckpoint).toBe(0)
+    expect(client.getGrid).toHaveBeenCalledTimes(42)
+  })
+
+  it('keeps bounded recovery incomplete until every planned slot has been handled', async () => {
+    const paths = await temporaryPaths()
+    let previous = 0
+    for (let i=0;i<3;i++) {
+      const client = clientFixture()
+      const { options } = runOptions(paths, client, { requestBudget: 12, recoveryFirst: true })
+      const result = await runWaipuSync(options)
+      expect(result.status).toBe('paused_request_budget')
+      expect(result.metrics.requestsStarted).toBeLessThanOrEqual(12)
+      expect(result.promotion.stableRuns).toBe(0)
+      const state=JSON.parse(await readFile(paths.statePath,'utf8'))
+      expect(Object.keys(state.slots).length).toBeGreaterThan(previous)
+      previous=Object.keys(state.slots).length
+    }
+    const { options }=runOptions(paths,clientFixture(),{requestBudget:50,recoveryFirst:true})
+    expect((await runWaipuSync(options)).status).toBe('complete')
+  })
+
   it('retries transient failures with exponential backoff and the global request gate', async () => {
     const paths = await temporaryPaths()
     let attempts = 0
