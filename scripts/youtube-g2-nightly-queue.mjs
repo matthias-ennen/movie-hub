@@ -74,12 +74,15 @@ export function selectNightlyPublicBadgeMovies({
   if(!Number.isInteger(limit)||limit<1||limit>NIGHTLY_MAX_PREFLIGHT_PLAN_MOVIES
     ||!iso(now)||!Number.isFinite(Date.parse(publicIndex?.generatedAt))
     ||Date.parse(now)-Date.parse(publicIndex.generatedAt)<-3600000
-    ||Date.parse(now)-Date.parse(publicIndex.generatedAt)>3*86400000
     ||publicIndex.kind!=='search-index'||publicIndex.version!==1
     ||publicIndex.country!=='DE'||publicIndex.source!=='tmdb'
     ||!Array.isArray(publicIndex.entries)
     ||publicIndex.entries.length!==publicIndex.count)
     throw Error('G2_NIGHTLY_PUBLIC_INDEX_NOT_TRUSTED')
+  // Preserve the existing freshness gate; distinguish an operational pause
+  // from a malformed or untrusted index without exposing private data.
+  if(Date.parse(now)-Date.parse(publicIndex.generatedAt)>3*86400000)
+    throw Error('G2_NIGHTLY_PUBLIC_INDEX_STALE')
   const known=mapFromCandidateCheckpoint(checkpoint)
   const previous=progress?validateNightlyQueue(progress):initialNightlyQueue(now)
   const statuses=new Map(previous.entries.map(e=>[e.tmdbId,e]))
