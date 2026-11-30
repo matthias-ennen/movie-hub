@@ -189,13 +189,26 @@ describe('durable checkpoint', () => {
     await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[]}})
     const initial=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})
     const observed=await downloadCheckpoint({root,group:'tmdb',bucket})
-    expect(observed.pointerGeneration).toMatch(/^[1-9]\\d*$/)
+    expect(observed.pointerGeneration).toMatch(/^[1-9][0-9]*$/)
     await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[42]}})
     const newer=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:observed.pointerGeneration})
     await expect(uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:observed.pointerGeneration})).rejects.toMatchObject({code:412})
     await expect(uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})).rejects.toMatchObject({code:412})
     await expect(downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true,expectedSha256:initial.sha256})).rejects.toThrow('snapshot changed')
     expect((await downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true,expectedSha256:newer.sha256})).sha256).toBe(newer.sha256)
+  })
+  it('does not interpret a disappeared pointer version as a first-time bootstrap', async () => {
+    const root=await workspace(), bucket=fakeBucket()
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[]}})
+    await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options={})=>{
+      const handle=file(name,options)
+      if(name.endsWith('/latest.json')&&options.generation)
+        handle.download=async()=>{throw Object.assign(new Error('version disappeared'),{code:404})}
+      return handle
+    }
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket})).rejects.toMatchObject({code:404})
   })
   it('requires explicit generation evidence and rejects a missing probe', async () => {
     const root=await workspace(), bucket=fakeBucket()
