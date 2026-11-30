@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: "Ausführung: vollständig / kompakt aus Bestand / gezielte TMDB-Themen"
+        description: "Ausführung: vollständig / kompakt / TMDB-Themen / isolierter EPG-Offline-Test"
         type: choice
         required: true
         default: full
@@ -14,6 +14,34 @@ on:
           - full
           - compact
           - themes
+          - epg-test
+      waipu_epg_days:
+        description: "Waipu EPG-Horizont (3/7 nur epg-test)"
+        type: choice
+        required: true
+        default: '14'
+        options:
+          - '3'
+          - '7'
+          - '14'
+      joyn_epg_days:
+        description: "Joyn EPG-Horizont (3/7 nur epg-test)"
+        type: choice
+        required: true
+        default: '14'
+        options:
+          - '3'
+          - '7'
+          - '14'
+      xmltv_epg_days:
+        description: "XMLTV EPG-Horizont (3/7 nur epg-test)"
+        type: choice
+        required: true
+        default: '14'
+        options:
+          - '3'
+          - '7'
+          - '14'
       shared_tmdb_cache:
         description: "Gemeinsamer TMDB-Cache: einmalig oder persistent (nur full, sonst aus)"
         type: choice
@@ -69,11 +97,43 @@ jobs:
           gh workflow run moviehub-nightly-pipeline.yml --ref main
           echo 'Requested exactly one complete MovieHub Test Data Pipeline via workflow_dispatch.'
 
+  epg-test:
+    name: Isolated EPG horizon test (synthetic sources, no publication)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_mode == 'epg-test' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Validate selected horizons and test with synthetic source data
+        env:
+          EPG_RUN_MODE: epg-test
+          EPG_WAIPU_DAYS: ${{ inputs.waipu_epg_days }}
+          EPG_JOYN_DAYS: ${{ inputs.joyn_epg_days }}
+          EPG_XMLTV_DAYS: ${{ inputs.xmltv_epg_days }}
+        run: |
+          node scripts/epg-horizon-config.mjs
+          npx vitest run tests/epg-horizon-config.test.js
+      - name: Upload selected horizon and fixture report
+        uses: actions/upload-artifact@v7
+        with:
+          name: epg-horizon-test-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/epg-horizon-test.json
+          if-no-files-found: error
+          retention-days: 30
+
   night-gate:
     name: Enforce one trusted scheduled night per Berlin day
     if: >-
       ${{ github.ref == 'refs/heads/main' &&
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+          inputs.run_mode != 'epg-test' }}
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
@@ -82,6 +142,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Enforce full production horizon before any live stages
+        env:
+          EPG_RUN_MODE: ${{ inputs.run_mode || 'full' }}
+          EPG_WAIPU_DAYS: ${{ inputs.waipu_epg_days || '14' }}
+          EPG_JOYN_DAYS: ${{ inputs.joyn_epg_days || '14' }}
+          EPG_XMLTV_DAYS: ${{ inputs.xmltv_epg_days || '14' }}
+        run: node scripts/epg-horizon-config.mjs
       - name: Fail closed if GitHub cannot prove the daily gate
         id: gate
         env:
