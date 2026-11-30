@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: "Ausführung: vollständig / kompakt / TMDB-Themen / isolierter EPG-Offline-Test"
+        description: "Ausführung: vollständig / kompakt / TMDB-Themen / EPG-Offline-Test / Waipu-Fortsetzung"
         type: choice
         required: true
         default: full
@@ -15,6 +15,7 @@ on:
           - compact
           - themes
           - epg-test
+          - waipu-recovery
       waipu_epg_days:
         description: "Waipu EPG-Horizont (3/7 nur epg-test)"
         type: choice
@@ -128,12 +129,91 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  waipu-recovery:
+    name: Continue Waipu grid only (private checkpoint, no publication)
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.run_mode == 'waipu-recovery' }}
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+      DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Validate full recovery configuration and durable checkpoint availability
+        env:
+          EPG_RUN_MODE: waipu-recovery
+          EPG_WAIPU_DAYS: ${{ inputs.waipu_epg_days }}
+          EPG_JOYN_DAYS: ${{ inputs.joyn_epg_days }}
+          EPG_XMLTV_DAYS: ${{ inputs.xmltv_epg_days }}
+        run: |
+          node scripts/epg-horizon-config.mjs
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test -n "$DATA_CHECKPOINT_BUCKET"
+      - run: npm ci
+      - name: Authenticate for existing private checkpoint only
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Restore verified existing Waipu checkpoint and circuit
+        id: restore
+        run: node scripts/durable-data-checkpoint.mjs restore waipu
+      - name: Require existing verified checkpoint (no circuit reset or blind bootstrap)
+        env:
+          RESTORE_STATE: ${{ steps.restore.outputs.restore_state }}
+        run: test "$RESTORE_STATE" = restored
+      - name: Continue the bounded 228-station grid
+        id: sync
+        continue-on-error: true
+        env:
+          WAIPU_SYNC_LIVE: '1'
+          WAIPU_SYNC_APPROVED_STAGE: '228'
+          WAIPU_SYNC_REQUEST_BUDGET: '5000'
+          WAIPU_SYNC_PACE_MS: '400'
+          WAIPU_SYNC_JITTER_MS: '75'
+          WAIPU_SYNC_RECOVERY_FIRST: '1'
+        run: npm run waipu:sync -- --live --stage=228
+      - name: Save progress and circuit to the existing private checkpoint
+        id: save
+        if: ${{ always() && !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.restore_state == 'restored' && steps.sync.outcome != 'skipped' && steps.sync.outcome != '' }}
+        run: node scripts/durable-data-checkpoint.mjs upload waipu
+      - name: Verify the saved checkpoint
+        id: probe
+        if: ${{ always() && !cancelled() && steps.save.outcome == 'success' }}
+        run: node scripts/durable-data-checkpoint.mjs probe waipu
+      - name: Report complete, resumable pause or failure without publication
+        if: ${{ always() && !cancelled() }}
+        env:
+          SYNC_RESULT: ${{ steps.sync.outputs.sync_status }}
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          test "$PROBE_OUTCOME" = success
+          test "$SYNC_OUTCOME" = success
+          case "$SYNC_RESULT" in
+            complete) echo 'Complete grid checkpoint; no matcher or Hosting publication.' ;;
+            paused_request_budget|paused_rate_limit) echo "::warning::Incomplete grid: $SYNC_RESULT. Verified checkpoint saved. Continue only in a separately authorized run."; exit 1 ;;
+            *) echo 'Waipu recovery incomplete or failed.'; exit 1 ;;
+          esac
+
   night-gate:
     name: Enforce one trusted scheduled night per Berlin day
     if: >-
       ${{ github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-          inputs.run_mode != 'epg-test' }}
+          inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery' }}
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
