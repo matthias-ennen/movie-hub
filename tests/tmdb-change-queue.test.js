@@ -38,6 +38,33 @@ describe('TMDB change queue', () => {
     ])
   })
 
+  it.each([7,14,20,30,60])('plans the entire known %i-day gap without advancing its persisted cursor', async days => {
+    const directory = await temporaryDirectory()
+    const now = new Date('2026-11-30T12:00:00Z')
+    const throughDate = new Date(now.getTime() - days * 86400000).toISOString().slice(0,10)
+    const original = {kind:'tmdb-change-state',version:1,throughDate,pending:{movie:[],series:[]}}
+    await writeFile(resolve(directory,'state.json'),JSON.stringify(original))
+    const changeSet = await collectTmdbChangeQueue({directory,now,token:'fixture',fetchImpl:async()=>new Response(JSON.stringify({total_pages:1,results:[]}))})
+    expect(changeSet.windows[0].startDate).toBe(new Date(now.getTime()-(days+1)*86400000).toISOString().slice(0,10))
+    expect(changeSet.windows.at(-1).endDate).toBe('2026-11-30')
+    expect(JSON.parse(await readFile(resolve(directory,'state.json'),'utf8'))).toEqual(original)
+  })
+  it.each([
+    '{broken',
+    '{}',
+    JSON.stringify({kind:'tmdb-change-state',version:1,throughDate:'2026-12-01',pending:{movie:[],series:[]}}),
+    JSON.stringify({kind:'tmdb-change-state',version:1,throughDate:'2026-02-30',pending:{movie:[],series:[]}}),
+    JSON.stringify({kind:'tmdb-change-state',version:1,throughDate:'2026-11-29',pending:{movie:[{id:0,lastSeen:'2026-11-29'}],series:[]}}),
+  ])('stops before requests when a persisted cursor is invalid', async source=>{
+    const directory=await temporaryDirectory()
+    await writeFile(resolve(directory,'state.json'),source)
+    let requests=0
+    await expect(collectTmdbChangeQueue({directory,now:new Date('2026-11-30T12:00:00Z'),token:'fixture',fetchImpl:async()=>{requests++;throw Error('unexpected request')}}))
+      .rejects.toThrow('TMDB_CHANGE_CHECKPOINT_INVALID_OR_UNREADABLE')
+    expect(requests).toBe(0)
+    expect(await readFile(resolve(directory,'state.json'),'utf8')).toBe(source)
+    await expect(readFile(resolve(directory,'state.next.json'),'utf8')).rejects.toMatchObject({code:'ENOENT'})
+  })
   it('loads every result page and deduplicates ids', async () => {
     const pages = []
     const ids = await fetchTmdbChangedIds({
