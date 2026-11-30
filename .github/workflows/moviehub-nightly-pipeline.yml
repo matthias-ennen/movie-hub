@@ -301,6 +301,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
+      discovery_readiness: ${{ steps.discovery_readiness.outputs.state }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -322,11 +323,15 @@ jobs:
           DATA_WORKFLOW_MINUTE: '0'
           DATA_WORKFLOW_NAME: MovieHub Test Data Pipeline
         run: node scripts/check-data-workflow-schedule.mjs --gate
+      - name: Check published index before YouTube search (no source API calls)
+        id: discovery_readiness
+        if: ${{ steps.gate.outputs.should_run == 'true' && (github.event_name == 'schedule' || inputs.run_mode == 'full') }}
+        run: node scripts/youtube-discovery-recovery-readiness.mjs
 
   discovery:
     name: Real-quota YouTube discovery (until confirmed quotaExceeded or candidates exhausted)
     needs: night-gate
-    if: ${{ !cancelled() && needs.night-gate.outputs.should_run == 'true' && (github.event_name == 'schedule' || inputs.run_mode == 'full') }}
+    if: ${{ !cancelled() && needs.night-gate.outputs.should_run == 'true' && needs.night-gate.outputs.discovery_readiness == 'ready' && (github.event_name == 'schedule' || inputs.run_mode == 'full') }}
     uses: ./.github/workflows/youtube-g2-nightly-discovery.yml
     permissions:
       contents: read
@@ -336,8 +341,9 @@ jobs:
   known-videos:
     name: Trusted known YouTube videos.list recheck (no searches)
     needs: [night-gate, discovery]
-    # Real YouTube quota exhaustion or discovery failure MUST NOT block known IDs.
-    if: ${{ always() && !cancelled() && needs.night-gate.outputs.should_run == 'true' && (github.event_name == 'schedule' || inputs.run_mode == 'full') }}
+    # A failed search does not block known IDs; an untrusted/stale published
+    # baseline instead defers both research stages until a refreshed baseline.
+    if: ${{ always() && !cancelled() && needs.night-gate.outputs.should_run == 'true' && needs.night-gate.outputs.discovery_readiness == 'ready' && (github.event_name == 'schedule' || inputs.run_mode == 'full') }}
     uses: ./.github/workflows/youtube-g2-global-known-no-search.yml
     permissions:
       contents: read
@@ -406,6 +412,7 @@ jobs:
           NIGHT_EXPECT_METRICS: '1'
           NIGHT_GATE_RESULT: ${{ needs.night-gate.result }}
           NIGHT_DISCOVERY_RESULT: ${{ needs.discovery.result }}
+          NIGHT_DISCOVERY_READINESS: ${{ needs.night-gate.outputs.discovery_readiness }}
           NIGHT_KNOWN_RESULT: ${{ needs.known-videos.result }}
           NIGHT_FIREBASE_RESULT: ${{ needs.firebase.result }}
           NIGHT_ARTIFACT_READ_RESULT: ${{ steps.reports.outcome }}
