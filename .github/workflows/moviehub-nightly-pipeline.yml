@@ -2,6 +2,7 @@ name: MovieHub Nightly Pipeline
 
 on:
   # Automatic nightly schedule paused; use workflow_dispatch for manual runs.
+  # AP 00: one manual full reference run requested on 2026-11-30; schedule remains paused.
   workflow_dispatch:
     inputs:
       run_mode:
