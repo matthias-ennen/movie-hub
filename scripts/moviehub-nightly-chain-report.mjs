@@ -73,7 +73,7 @@ async function load(input,path){
   catch{return null}
 }
 export function buildNightlyReport({stages,sourceData={},runId=null,runAttempt=null,matcherLossArtifactId=null,
-  repository=null,generatedAt=new Date().toISOString(),jobs=[],history=[],expectMetrics=false,runDay=null,scheduled=false}={}){
+  repository=null,generatedAt=new Date().toISOString(),jobs=[],history=[],expectMetrics=false,runDay=null,scheduled=false,discoveryReadiness=null}={}){
   const steps=Object.fromEntries(
     ['gate','discovery','known','firebase'].map(k=>[k,result(stages?.[k])]))
   const youtube=sourceData.youtube?.kind==='moviehub-youtube-g2-bidirectional-coverage-baseline'
@@ -164,7 +164,8 @@ export function buildNightlyReport({stages,sourceData={},runId=null,runAttempt=n
     run:id&&id>0&&goodRepo?{
       id,attempt,url:`https://github.com/${goodRepo}/actions/runs/${id}`,
     }:null,
-    status,steps,sourceQaAvailability:Object.fromEntries(
+    status,steps,discoveryReadiness:['ready','stale','unavailable-or-invalid'].includes(discoveryReadiness)?discoveryReadiness:null,
+    sourceQaAvailability:Object.fromEntries(
       Object.entries(qa).map(([k,v])=>[k,Boolean(v)])),
     adapters:qa,dataMetrics,knownVideoReview:known,phaseTimings:phaseTimings(jobs),
     youtubeDiscoveryQuota:quota,
@@ -202,6 +203,8 @@ export function buildNightlyReport({stages,sourceData={},runId=null,runAttempt=n
     const phase=report.phaseTimings.find(p=>p.key==='discovery')
     if(phase?.result==='success')phase.result='degraded'
   }
+  if(steps.discovery==='skipped'&&report.discoveryReadiness==='stale')warnings.push('YouTube Discovery und Bestandsprüfung zurückgestellt: veröffentlichter Suchindex älter als drei Tage. Erst nach gültiger Hosting-Aktualisierung erneut ausführen; kein vollständiger Referenzlauf.')
+  if(steps.discovery==='skipped'&&report.discoveryReadiness==='unavailable-or-invalid')warnings.push('YouTube Discovery zurückgestellt: veröffentlichter Suchindex nicht erreichbar oder ungültig. Ursache beheben; kein vollständiger Referenzlauf.')
   if(steps.discovery==='failure')warnings.push('YouTube Discovery fehlgeschlagen; bestehende gültige Daten weiterverwendet, Ursache prüfen.')
   if(steps.known==='failure')warnings.push('YouTube Bestandsprüfung fehlgeschlagen; aktuelle Linkprüfung nicht bestätigt.')
   if(known?.crossTitleCollisionFilms>0)warnings.push('YouTube: '+fmt(known.crossTitleCollisionFilms)+' Filmidentitäten wegen titelübergreifender Video-ID-Kollisionen zurückgestellt; Identität vor Nutzung prüfen.')
@@ -412,6 +415,7 @@ export async function saveNightlyReport({env=process.env,input=readFile,out=OUT,
     repository:env.GITHUB_REPOSITORY,
     runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT,
     matcherLossArtifactId:env.NIGHT_MATCHER_LOSS_ARTIFACT_ID,
+    discoveryReadiness:env.NIGHT_DISCOVERY_READINESS,
     jobs,history,expectMetrics:env.NIGHT_EXPECT_METRICS==='1',runDay,scheduled:env.GITHUB_EVENT_NAME==='schedule',
   })
   const jsonPath=out+'/summary.json',mdPath=out+'/report.md'
