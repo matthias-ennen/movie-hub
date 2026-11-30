@@ -1,11 +1,7 @@
 name: MovieHub Nightly Pipeline
 
 on:
-  schedule:
-    # One daily Berlin-local trigger; GitHub handles CET/CEST automatically.
-    # 00:00 may be delayed by Actions. The actual dependencies enforce order.
-    - cron: '0 0 * * *'
-      timezone: Europe/Berlin
+  # Automatic nightly schedule paused; use workflow_dispatch for manual runs.
   workflow_dispatch:
     inputs:
       run_mode:
