@@ -116,3 +116,20 @@ describe('Joyn production generation identity', () => {
     expect(String(source.runJoynLiveCatalog)).toContain("sourceGenerationPrefix: 'joyn-catalog'")
   })
 })
+
+
+describe('Joyn matching recovery boundary',()=>{
+  it('rejects a circuit reset before the original live adapter starts',async()=>{
+    const {runJoynLiveCatalog}=await import('../scripts/joyn-live-catalog.mjs')
+    await expect(runJoynLiveCatalog({matchingRecoveryOnly:true,resetSourceCircuit:true})).rejects.toThrow('JOYN_RECOVERY_CIRCUIT_RESET_FORBIDDEN')
+  })
+  it('stops after cache saving, before publication and episode enrichment',async()=>{
+    const diagnostic=await readFile('scripts/joyn-adapter-diagnostic.mjs','utf8')
+    const recovery=diagnostic.indexOf('if (matchingRecoveryOnly) return')
+    expect(recovery).toBeGreaterThan(diagnostic.indexOf('await matchCache.save(matchCachePath)'))
+    expect(recovery).toBeLessThan(diagnostic.indexOf('// #885: calculate the exact airing correction'))
+    const runner=await readFile('scripts/joyn-live-catalog.mjs','utf8')
+    expect(runner.indexOf('if (matchingRecoveryOnly) {')).toBeLessThan(runner.indexOf('const validation = await writeJoynLivePublicationAtomic'))
+    expect(runner).toContain('!matchingRecoveryOnly && (sharedTmdbPersistent')
+  })
+})

@@ -606,12 +606,14 @@ export async function runJoynAdapterDiagnostic({
   publicationOutput = resolve(root, 'artifacts/joyn-live'),
   sourceGenerationPrefix = 'joyn-diagnostic',
   fullHorizon = sourceGenerationPrefix === 'joyn-catalog',
+  matchingRecoveryOnly = false,
   sourceHealth = () => null,
   // Opt-in private G1e QA only; absent in the productive Nightly invocation.
   onCompletedEvidence = null,
   // Opt-in G1i only: record original TMDB transport responses, no shared reads.
   tmdbResponseCapture = null,
 } = {}) {
+  if (matchingRecoveryOnly && !fullHorizon) throw new Error('JOYN_RECOVERY_REQUIRES_FULL_HORIZON')
   const generatedAt = new Date(now).toISOString()
   const loaded = await loadJoynEpg(fetchImpl)
   let raw = loaded.data
@@ -1121,6 +1123,15 @@ export async function runJoynAdapterDiagnostic({
     kind: 'joyn-matching-progress', generatedAt, status: 'complete', processed: decisions.size, total: uniquePrograms.size,
     ...matchingCounters(), matchCacheDiagnostics: matchCache.diagnosticCounters(),
   })
+
+  // The explicitly requested recovery stage ends after the same original
+  // matching loop and its durable caches. It is not a complete publication.
+  if (matchingRecoveryOnly) return { matchingRecovery: {
+    kind: 'joyn-matching-recovery', status: 'matching-complete',
+    processed: decisions.size, total: uniquePrograms.size,
+    matched: [...decisions.values()].filter(d => d.status === 'matched').length,
+    ...matchingCounters(), publicationAuthorized: false,
+  } }
 
   // #885: calculate the exact airing correction before episode enrichment. This
   // release measures readiness only; neither the original cache nor publication
