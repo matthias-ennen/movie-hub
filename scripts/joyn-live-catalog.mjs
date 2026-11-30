@@ -16,7 +16,9 @@ export async function runJoynLiveCatalog({
   now = Date.now(),
   outputDirectory = resolve(root, process.env.JOYN_LIVE_OUTPUT || 'public/joyn-live'),
   resetSourceCircuit = false,
+  matchingRecoveryOnly = false,
 } = {}) {
+  if (matchingRecoveryOnly && resetSourceCircuit) throw Error('JOYN_RECOVERY_CIRCUIT_RESET_FORBIDDEN')
   const candidateOutput = resolve(root, 'artifacts/joyn-live-candidate')
   return withWaipuSingleFlight(resolve(root, 'artifacts/joyn-sync/active.lock'), async () => {
     const guard = await JoynSourceGuard.load({ directory: resolve(root, 'artifacts/joyn-sync'), resetCircuit: resetSourceCircuit,
@@ -28,20 +30,28 @@ export async function runJoynLiveCatalog({
       // Explicit same-run pilot only; original Joyn lookups retain priority.
       const sharedTmdbPersistent = process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_PERSISTENT_OPT_IN
       const sharedTmdbReuse = process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_REUSE_OPT_IN
-      const sharedTmdbCapture = (sharedTmdbPersistent || sharedTmdbReuse || process.env.MOVIEHUB_SHARED_TMDB_CAPTURE === SHARED_TMDB_CAPTURE_OPT_IN)
+      const sharedTmdbCapture = !matchingRecoveryOnly && (sharedTmdbPersistent || sharedTmdbReuse || process.env.MOVIEHUB_SHARED_TMDB_CAPTURE === SHARED_TMDB_CAPTURE_OPT_IN)
         ? await openOptionalSharedTmdbCapture({
           sourceId: 'joyn', enabled: true, projectRoot: root, now, reuse: sharedTmdbReuse || sharedTmdbPersistent,
           persistent: sharedTmdbPersistent, runStartedAt: Number(process.env.MOVIEHUB_SHARED_TMDB_RUN_STARTED_AT),
         }) : null
-      const { summary, envelope, publication } = await runJoynAdapterDiagnostic({
+      const { summary, envelope, publication, matchingRecovery } = await runJoynAdapterDiagnostic({
         now,
         publicationOutput: candidateOutput,
         sourceGenerationPrefix: 'joyn-catalog',
+        matchingRecoveryOnly,
         fetchImpl: guard.fetch,
         sourceHealth: () => guard.snapshot(),
         tmdbResponseCapture: sharedTmdbCapture,
       })
 
+      if (matchingRecoveryOnly) {
+        if (matchingRecovery?.status !== 'matching-complete' || matchingRecovery.processed !== matchingRecovery.total || matchingRecovery.total < 1)
+          throw Error('JOYN_RECOVERY_MATCHING_INCOMPLETE')
+        await guard.finish('matching-complete')
+        console.log(JSON.stringify(matchingRecovery))
+        return { matchingRecovery }
+      }
       const validation = await writeJoynLivePublicationAtomic(publication, outputDirectory)
       await guard.finish('complete')
       // Save once, only after atomic source publication and healthy guard.
@@ -84,8 +94,12 @@ export async function runJoynLiveCatalog({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runJoynLiveCatalog({ resetSourceCircuit: process.argv.includes('--reset-circuit') }).catch((error) => {
-    process.stderr.write((error?.stack || String(error)) + '\n')
+  const matchingRecoveryOnly = process.argv.includes('--matching-recovery-only')
+  runJoynLiveCatalog({ resetSourceCircuit: process.argv.includes('--reset-circuit'), matchingRecoveryOnly }).catch((error) => {
+    if (matchingRecoveryOnly) {
+      const category = ['JOYN_TMDB_REQUEST_BUDGET','JOYN_CLASSIFICATION_BUDGET','JOYN_EPG_REQUEST_BUDGET','JOYN_SOURCE_REQUEST_BUDGET','JOYN_SOURCE_PAUSED','JOYN_SOURCE_RATE_LIMIT','JOYN_SOURCE_FORBIDDEN'].includes(error?.code) ? error.code : 'JOYN_RECOVERY_FAILED'
+      process.stderr.write(category + '\n')
+    } else process.stderr.write((error?.stack || String(error)) + '\n')
     process.exitCode = 1
   })
 }
