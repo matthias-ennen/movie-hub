@@ -180,9 +180,19 @@ function pointerPath(group) {
   return `${prefix}/${group}/latest.json`
 }
 
+function validGeneration(value) {
+  return typeof value === 'string' && /^(0|[1-9]\\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+}
+
 async function readPointer(bucket, group) {
-  try {
-    const [bytes] = await bucket.file(pointerPath(group)).download()
+  let metadata
+  try { [metadata] = await bucket.file(pointerPath(group)).getMetadata() }
+  catch (error) { if (Number(error?.code) === 404) return null; throw error }
+  const generation = String(metadata?.generation ?? '')
+  if (!validGeneration(generation) || generation === '0') throw new Error('Invalid checkpoint pointer generation.')
+  // A disappeared version after metadata read is a conflict, not a cold start.
+  const [bytes] = await bucket.file(pointerPath(group), { generation }).download()
+  {
     const pointer = JSON.parse(bytes.toString('utf8'))
     const objectName = String(pointer?.object || '')
     if (pointer?.group !== group || pointer?.version !== 1
@@ -192,14 +202,12 @@ async function readPointer(bucket, group) {
       || !Number.isSafeInteger(pointer.size) || pointer.size <= 0 || pointer.size > 2_000_000_000) {
       throw new Error('Invalid checkpoint pointer.')
     }
-    return pointer
-  } catch (error) {
-    if (Number(error?.code) === 404) return null
-    throw error
+    return { ...pointer, pointerGeneration: generation }
   }
 }
 
-export async function uploadCheckpoint({ root, group, bucket }) {
+export async function uploadCheckpoint({ root, group, bucket, expectedGeneration }) {
+  if (!validGeneration(expectedGeneration)) throw new Error('Checkpoint upload requires the generation observed during restore (0 for confirmed initial creation).')
   const value = await makeArchive({ root, group })
   const object = `${prefix}/${group}/${randomUUID()}.tar.gz`
   try {
@@ -217,6 +225,7 @@ export async function uploadCheckpoint({ root, group, bucket }) {
     await bucket.file(pointerPath(group)).save(JSON.stringify(pointer), {
       resumable: false,
       contentType: 'application/json',
+      preconditionOpts: { ifGenerationMatch: Number(expectedGeneration) },
     })
     return pointer
   } finally {
@@ -224,9 +233,13 @@ export async function uploadCheckpoint({ root, group, bucket }) {
   }
 }
 
-export async function downloadCheckpoint({ root, group, bucket, apply = true }) {
+export async function downloadCheckpoint({ root, group, bucket, apply = true, requirePresent = false, expectedSha256 = null }) {
   const pointer = await readPointer(bucket, group)
-  if (!pointer) return null
+  if (!pointer) {
+    if (requirePresent) throw new Error('Checkpoint probe failed: remote snapshot missing.')
+    return null
+  }
+  if (expectedSha256 !== null && pointer.sha256 !== expectedSha256) throw new Error('Checkpoint probe failed: snapshot changed.')
   const directory = await mkdtemp(join(tmpdir(), 'movie-hub-download-'))
   const archive = resolve(directory, 'checkpoint.tar.gz')
   try {
@@ -259,13 +272,14 @@ async function main() {
     const bucket = getStorage(app).bucket(bucketName)
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
     const pointer = mode === 'upload'
-      ? await uploadCheckpoint({ root, group, bucket })
-      : await downloadCheckpoint({ root, group, bucket, apply: mode === 'restore' })
+      ? await uploadCheckpoint({ root, group, bucket, expectedGeneration: process.env.DATA_CHECKPOINT_EXPECTED_GENERATION })
+      : await downloadCheckpoint({ root, group, bucket, apply: mode === 'restore', requirePresent: mode === 'probe', expectedSha256: mode === 'probe' ? process.env.DATA_CHECKPOINT_EXPECTED_SHA256 || null : null })
     if (mode === 'restore' && process.env.GITHUB_OUTPUT) {
       const savedAt = typeof pointer?.savedAt === 'string' ? Date.parse(pointer.savedAt) : NaN
       const timestamp = Number.isFinite(savedAt) ? new Date(savedAt).toISOString() : ''
-      await appendFile(process.env.GITHUB_OUTPUT, `restore_state=${pointer ? 'restored' : 'missing'}\nrestore_saved_at=${timestamp}\n`)
+      await appendFile(process.env.GITHUB_OUTPUT, `restore_state=${pointer ? 'restored' : 'missing'}\nrestore_saved_at=${timestamp}\nrestore_generation=${pointer?.pointerGeneration ?? '0'}\n`)
     }
+    if (mode === 'upload' && process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `uploaded_sha256=${pointer.sha256}\n`)
     console.log(`Checkpoint ${group} ${mode}: ${pointer ? `${pointer.savedAt}, ${pointer.size} bytes` : 'no remote snapshot; local cache retained'}`)
   } finally {
     await deleteApp(app)
