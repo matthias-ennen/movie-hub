@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
@@ -604,6 +604,13 @@ async function main() {
     },
   })
   process.stdout.write(`${JSON.stringify(status, null, 2)}\n`)
+  // A controlled pause exits zero so its durable checkpoint can be saved,
+  // but must never authorize the downstream complete-generation matcher.
+  const workflowStatus = ['complete', 'paused_request_budget', 'paused_rate_limit'].includes(status.status)
+    ? status.status : 'failed'
+  if (process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `sync_status=${workflowStatus}\n`)
+  }
   if (!['complete', 'paused_request_budget', 'paused_rate_limit'].includes(status.status)) {
     process.exitCode = 1
   }
