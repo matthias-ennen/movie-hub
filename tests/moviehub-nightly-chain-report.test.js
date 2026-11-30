@@ -189,3 +189,14 @@ describe('safe end-of-chain adapter summary (#388)',()=>{
   })
 })
 
+
+
+describe('recovery deferral in aggregate reports',()=>{
+  it.each(['stale','unavailable-or-invalid'])('keeps %s deferral visible, not full success or measured quota',discoveryReadiness=>{
+    const r=buildNightlyReport({...base,discoveryReadiness,stages:{...base.stages,discovery:'skipped',known:'skipped'}})
+    expect(r.status).toBe('degraded')
+    expect(r.discoveryReadiness).toBe(discoveryReadiness)
+    expect(r.youtubeSearchCallsMeasuredHere).toBe(false)
+    expect(r.warnings.some(x=>x.includes('zurückgestellt'))).toBe(true)
+  })
+})
