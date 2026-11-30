@@ -1,10 +1,8 @@
 name: Backfill verified data checkpoints from Actions cache
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/checkpoint-cache-bootstrap.yml
+  # Historical backfill is manual only; it may create missing pointers,
+  # never replace an existing remote generation.
   workflow_dispatch:
     inputs:
       source_run_id:
@@ -22,7 +20,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: data-checkpoint-backfill
+  group: firebase-production
   cancel-in-progress: false
 
 jobs:
@@ -84,10 +82,14 @@ jobs:
           workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
       - name: Upload and probe real Waipu checkpoint
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: '0'
         run: |
           node scripts/durable-data-checkpoint.mjs upload waipu
           node scripts/durable-data-checkpoint.mjs probe waipu
       - name: Upload and probe real TMDB checkpoint
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: '0'
         run: |
           node scripts/durable-data-checkpoint.mjs upload tmdb
           node scripts/durable-data-checkpoint.mjs probe tmdb
