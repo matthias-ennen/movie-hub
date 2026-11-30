@@ -237,6 +237,11 @@ jobs:
           RECOVERY_JOYN_RESTORE_SAVED_AT: ${{ steps.recovery_restore_joyn.outputs.restore_saved_at }}
         run: node scripts/recovery-checkpoint-observation.mjs
 
+      - name: Require trusted recovery starting state before full source imports
+        id: recovery_admission
+        if: ${{ inputs.nightly_chain && env.MOVIEHUB_LIGHT_MODE != 'true' }}
+        run: node scripts/data-recovery-admission.mjs
+
       - name: Restore validated live TMDB data for code deploy
         if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[waipu-refresh]')) || env.MOVIEHUB_LIGHT_MODE == 'true' }}
         run: npm run tmdb:restore
@@ -308,6 +313,7 @@ jobs:
           WAIPU_SYNC_REQUEST_BUDGET: '5000'
           WAIPU_SYNC_PACE_MS: '400'
           WAIPU_SYNC_JITTER_MS: '75'
+          WAIPU_SYNC_RECOVERY_FIRST: ${{ steps.recovery_admission.outputs.waipu_recovery_first == 'true' && '1' || '0' }}
         run: npm run waipu:sync -- --live --stage=228
 
       # G2u is a one-run opt-in, never a scheduled/default activation.
@@ -1033,6 +1039,15 @@ jobs:
             public/joyn-live/index.json
             public/tv-runtime/index.json
           if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload recovery admission decision (counts only)
+        if: ${{ always() && !cancelled() && steps.recovery_admission.outcome != 'skipped' && steps.recovery_admission.outcome != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: data-recovery-admission-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/data-recovery-admission.json
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Upload private recovery progress counts only
