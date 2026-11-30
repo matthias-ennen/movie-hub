@@ -84,6 +84,13 @@ describe('private nightly movie cursor / capped public badge queue',()=>{
       publicIndex:index,checkpoint,progress,now:later,
     })).toMatchObject({movieIds:[104,102,103],selectedWithoutProgress:1,selectedWithPriorProgress:2})
   })
+  it('distinguishes an otherwise trusted stale index from malformed data, retaining the three-day gate',()=>{
+    const index={...publicIndex(),generatedAt:'2026-10-22T18:00:00.000Z'}
+    expect(selectNightlyPublicBadgeMovies({publicIndex:index,checkpoint,now:AT}).movieIds).toEqual([102,103,104])
+    const now='2026-10-25T18:00:00.001Z'
+    expect(()=>selectNightlyPublicBadgeMovies({publicIndex:index,checkpoint,now})).toThrow('G2_NIGHTLY_PUBLIC_INDEX_STALE')
+    expect(()=>selectNightlyPublicBadgeMovies({publicIndex:{...index,source:'fallback'},checkpoint,now})).toThrow('G2_NIGHTLY_PUBLIC_INDEX_NOT_TRUSTED')
+  })
   it('holds interrupted films for two days; completion under same run cannot be restarted',()=>{
     let progress=putNightlyResult(initialNightlyQueue(AT),{
       tmdbId:102,state:'started',runId:610012,now:AT,
