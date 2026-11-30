@@ -225,6 +225,29 @@ async function writeJsonAtomic(path, value) {
   await rename(temporaryPath, path)
 }
 
+// A damaged cursor must not silently become a two-day initial import.
+export function validatePersistedTmdbChangeState(value, now = new Date()) {
+  const endDate = dateString(now)
+  const through = value?.throughDate
+  const validDate = typeof through === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(through)
+    && dateValue(through) !== null && dateString(dateValue(through)) === through
+  if (value?.kind !== 'tmdb-change-state' || value.version !== TMDB_CHANGE_QUEUE_VERSION
+      || !validDate || through > endDate
+      || !Array.isArray(value.pending?.movie) || !Array.isArray(value.pending?.series)) {
+    throw new Error('TMDB_CHANGE_CHECKPOINT_INVALID')
+  }
+  for (const type of ['movie', 'series']) {
+    for (const row of value.pending[type]) {
+      const seen = Date.parse(row?.lastSeen)
+      if (!canonicalKey(type, row?.id) || typeof row?.lastSeen !== 'string'
+          || !Number.isFinite(seen) || seen > new Date(now).getTime()) {
+        throw new Error('TMDB_CHANGE_CHECKPOINT_INVALID')
+      }
+    }
+  }
+  return normalizeTmdbChangeState(value)
+}
+
 export async function collectTmdbChangeQueue({
   fetchImpl = fetch,
   token = process.env.TMDB_API_READ_TOKEN,
@@ -235,9 +258,11 @@ export async function collectTmdbChangeQueue({
 } = {}) {
   let state = normalizeTmdbChangeState()
   try {
-    state = normalizeTmdbChangeState(JSON.parse(await readFile(resolve(directory, 'state.json'), 'utf8')))
-  } catch {
-    // The first successful run bootstraps a short overlap window.
+    state = validatePersistedTmdbChangeState(JSON.parse(await readFile(resolve(directory, 'state.json'), 'utf8')), now)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw new Error('TMDB_CHANGE_CHECKPOINT_INVALID_OR_UNREADABLE', { cause: error })
+    // Only actual absence permits the existing first-run overlap. This is
+    // not proof of full historical recovery; broader rebuild is separate.
   }
   const endDate = dateString(now)
   const windows = buildTmdbChangeWindows({ throughDate: state.throughDate, endDate })
