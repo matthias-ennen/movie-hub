@@ -67,12 +67,8 @@ export function putNightlyResult(progress,{
     ].sort((a,b)=>a.tmdbId-b.tmdbId),
   })
 }
-export function selectNightlyPublicBadgeMovies({
-  publicIndex,checkpoint,progress=null,now=new Date().toISOString(),
-  limit=120,
-}={}){
-  if(!Number.isInteger(limit)||limit<1||limit>NIGHTLY_MAX_PREFLIGHT_PLAN_MOVIES
-    ||!iso(now)||!Number.isFinite(Date.parse(publicIndex?.generatedAt))
+export function validateNightlyPublicIndex(publicIndex,now=new Date().toISOString()){
+  if(!iso(now)||!Number.isFinite(Date.parse(publicIndex?.generatedAt))
     ||Date.parse(now)-Date.parse(publicIndex.generatedAt)<-3600000
     ||publicIndex.kind!=='search-index'||publicIndex.version!==1
     ||publicIndex.country!=='DE'||publicIndex.source!=='tmdb'
@@ -83,6 +79,16 @@ export function selectNightlyPublicBadgeMovies({
   // from a malformed or untrusted index without exposing private data.
   if(Date.parse(now)-Date.parse(publicIndex.generatedAt)>3*86400000)
     throw Error('G2_NIGHTLY_PUBLIC_INDEX_STALE')
+  return true
+}
+
+export function selectNightlyPublicBadgeMovies({
+  publicIndex,checkpoint,progress=null,now=new Date().toISOString(),
+  limit=120,
+}={}){
+  if(!Number.isInteger(limit)||limit<1||limit>NIGHTLY_MAX_PREFLIGHT_PLAN_MOVIES)
+    throw Error('G2_NIGHTLY_PUBLIC_INDEX_NOT_TRUSTED')
+  validateNightlyPublicIndex(publicIndex,now)
   const known=mapFromCandidateCheckpoint(checkpoint)
   const previous=progress?validateNightlyQueue(progress):initialNightlyQueue(now)
   const statuses=new Map(previous.entries.map(e=>[e.tmdbId,e]))
