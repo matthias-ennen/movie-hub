@@ -15,12 +15,19 @@ const sources = Object.freeze([
 export async function captureWorkflowBaseline({ fetchImpl = fetch } = {}) {
   await mkdir(outputDirectory, { recursive: true })
   const results = []
+  // Invalidate any previous receipt before a new observation begins.
+  await writeFile(resolve(outputDirectory, 'capture-receipt.json'), JSON.stringify({kind:'moviehub-baseline-receipt',version:1,complete:false})+'\n')
   for (const [filename, pathname] of sources) {
     try {
       const response = await fetchImpl(new URL(pathname, baseUrl), {
-        headers: { accept: 'application/json' },
+        headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+        cache: 'no-store',
         signal: AbortSignal.timeout(20_000),
       })
+      if (response.status === 404) {
+        results.push({ filename, status: 'missing' })
+        continue
+      }
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       const value = await response.json()
       await writeFile(resolve(outputDirectory, filename), `${JSON.stringify(value)}\n`, 'utf8')
@@ -29,6 +36,10 @@ export async function captureWorkflowBaseline({ fetchImpl = fetch } = {}) {
       results.push({ filename, status: 'unavailable', reason: error instanceof Error ? error.message : String(error) })
     }
   }
+  await writeFile(resolve(outputDirectory, 'capture-receipt.json'), JSON.stringify({
+    kind:'moviehub-baseline-receipt',version:1,complete:true,observedAt:new Date().toISOString(),
+    sources:results.map(({filename,status})=>({filename,status})),
+  })+'\n')
   return results
 }
 
