@@ -13,6 +13,9 @@ describe('single central production night, manual-only during cloud migration (#
     expect(chain).not.toMatch(/^  schedule:/m)
     expect(chain).not.toMatch(/^\s*- cron:/m)
     expect(chain).toMatch(/^  workflow_dispatch:/m)
+    expect(chain).toContain('name: MovieHub Test Data Pipeline')
+    expect(watchdog).not.toMatch(/^  schedule:/m)
+    expect(watchdog).toMatch(/^  workflow_dispatch:/m)
     for(const s of [nightly,known,deploy]){
       expect(s).not.toMatch(/^  schedule:/m)
       expect(s).toContain('  workflow_call:')
@@ -20,7 +23,7 @@ describe('single central production night, manual-only during cloud migration (#
     }
     expect(deploy).toContain('  push:')
     expect(deploy).toContain('nightly_chain:')
-    expect(watchdog).toContain('DATA_WORKFLOW_NAME: MovieHub Nightly Pipeline')
+    expect(watchdog).toContain('DATA_WORKFLOW_NAME: MovieHub Test Data Pipeline')
     expect(watchdog).toContain("DATA_WORKFLOW_MINUTE: '0'")
     expect(chain).toContain("DATA_WORKFLOW_MINUTE: '0'")
     expect(deploy).toContain("inputs.nightly_chain && '0' || '17'")
