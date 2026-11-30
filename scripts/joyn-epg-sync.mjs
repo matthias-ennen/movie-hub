@@ -1,13 +1,16 @@
 import { mkdir, readFile, rename, writeFile, readdir, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
+import { parseEpgDays } from './epg-horizon-config.mjs'
+
 const DAY = 86400000
 const HOUR = 3600000
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
-export function joynImportHorizon(now = Date.now()) {
+export function joynImportHorizon(now = Date.now(), days = 14) {
+  const duration = parseEpgDays(days)
   const start = new Date(now).toISOString().slice(0, 10) + 'T00:00:00.000Z'
-  return { start, endExclusive: new Date(Date.parse(start) + 14 * DAY).toISOString() }
+  return { start, endExclusive: new Date(Date.parse(start) + duration * DAY).toISOString() }
 }
 
 export async function writeJoynJson(path, value) {
@@ -59,13 +62,15 @@ export function joynV2Streams(streams, items) {
 export async function syncJoynEpg({
   streams, requestWindow, directory, now = Date.now(),
   horizon = joynImportHorizon(now), maxRequests = 500,
+  isolatedTest = false,
   responseLimit = 1000, minimumWindowMs = 60000,
   paceMs = 250, sleepImpl = sleep, onProgress = null,
 } = {}) {
   const start = Date.parse(horizon.start)
   const end = Date.parse(horizon.endExclusive)
-  if (!Number.isFinite(start) || end - start !== 14 * DAY || !streams?.length) {
-    throw new Error('A 14-day horizon and Joyn station inventory are required.')
+  const days = (end - start) / DAY
+  if (!Number.isFinite(start) || ![3,7,14].includes(days) || !streams?.length || (days !== 14 && isolatedTest !== true)) {
+    throw new Error('A 14-day horizon and Joyn station inventory are required; shorter horizons are isolated-test only.')
   }
   const path = resolve(directory, 'checkpoint.json')
   const checkpoint = await readJson(path, { schemaVersion: 1, kind: 'joyn-sync-checkpoint', windows: {} })
@@ -126,9 +131,9 @@ export async function syncJoynEpg({
       }
       allItems.push(...items)
       metrics.windowsProcessed += 1
-      onProgress?.({ ...metrics, expectedWindows: 56 })
+      onProgress?.({ ...metrics, expectedWindows: days * 4 })
     }
-    if (!allItems.length) throw new Error('Joyn 14-day EPG is empty.')
+    if (!allItems.length) throw new Error('Joyn EPG is empty.')
     metrics.outsideInventory = new Set(allItems.filter((item) => !stationIds.has(item.livestream.id))
       .map((item) => `${item.livestream.id}|${item.program?.id}|${item.start}|${item.end}`)).size
     const converted = joynV2Streams(streams, allItems.filter((item) => stationIds.has(item.livestream.id)
@@ -140,10 +145,13 @@ export async function syncJoynEpg({
     }))
     if (!coverage.some((station) => station.programs > 0)) throw new Error('Joyn linear station EPG is empty.')
     if (coverage.some((station) => station.programs === 0)) throw new Error('Joyn linear station is missing its entire EPG.')
-    for (const key of Object.keys(checkpoint.windows)) if (!activeKeys.has(key)) delete checkpoint.windows[key]
-    await mkdir(resolve(directory, 'cache'), { recursive: true })
-    for (const name of await readdir(resolve(directory, 'cache'))) {
-      if (/^\d+_\d+\.json$/.test(name) && !activeKeys.has(name.slice(0, -5))) await rm(resolve(directory, 'cache', name))
+    // Never prune a longer saved horizon during a short test.
+    if (days === 14 && !isolatedTest) {
+      for (const key of Object.keys(checkpoint.windows)) if (!activeKeys.has(key)) delete checkpoint.windows[key]
+      await mkdir(resolve(directory, 'cache'), { recursive: true })
+      for (const name of await readdir(resolve(directory, 'cache'))) {
+        if (/^\d+_\d+\.json$/.test(name) && !activeKeys.has(name.slice(0, -5))) await rm(resolve(directory, 'cache', name))
+      }
     }
     const status = { schemaVersion: 1, kind: 'joyn-sync-status', status: 'complete', generatedAt: new Date(now).toISOString(), horizon, metrics, coverage }
     await writeJoynJson(resolve(directory, 'status.json'), status)
