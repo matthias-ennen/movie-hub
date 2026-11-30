@@ -1,6 +1,16 @@
 # Movie Hub – Issue-Plan
 
-## Verbindlicher aktueller Stand – 16.11.2026 abends
+## Verbindlicher aktueller Fahrplan – 30.11.2026
+
+1. **Aktiv: [#922 – AP 00 Ist-Zustand stabilisieren](https://github.com/matthias-ennen/movie-hub/issues/922).** Wiederanlauf nach längeren Pausen, kontrollierter Neuaufbau, vollständiger GitHub-Referenzlauf, dokumentierte Nutzer-Zwischenabnahme.
+2. **Danach: [#923 – AP 01 Google Cloud Production Pipeline](https://github.com/matthias-ennen/movie-hub/issues/923).** Gemeinsame versionierte Logik, isolierte manuelle GitHub-Testpipeline, eigenständige Cloud-Produktion und abgesicherte GitHub-Steuerung, Cloud-Referenzlauf und Nutzerabnahme.
+3. **Danach erst [#885](https://github.com/matthias-ennen/movie-hub/issues/885)** am dokumentierten fachlichen Wiedereinstieg fortsetzen, dann #889, restliche #838 Phase A, #858 Phase B, #838 Phase C, #391. Alle bleiben offen; keine fachliche Abnahme durch Infrastrukturarbeit.
+
+Rahmenissues #271 und #838 sind aktualisiert. GitHub-Datenzeittrigger und Zeitplan-Watchdog bleiben pausiert. Full-Modus bis Migration weiterhin ausdrücklich ausgelöster produktiver Referenzlauf, noch keine isolierte Testumgebung. Keine Änderung der App-Zugänge oder Repository-Sichtbarkeit. Historische Abschnitte und Prioritäten unten sind nicht aktuell; führende operative Dokumentation jeweils im aktiven Issue #922 bzw. später #923.
+
+---
+
+## Historischer Stand – 16.11.2026 abends
 
 **Aktueller Wiedereinstieg:** [#838 (Issue-Kopf)](https://github.com/matthias-ennen/movie-hub/issues/838), unter Rahmenissue [#271](https://github.com/matthias-ennen/movie-hub/issues/271). #336 XMLTV-Pilot sowie die Player-Zwischenpakete #877/#879/#881 abgeschlossen und geschlossen.
 
