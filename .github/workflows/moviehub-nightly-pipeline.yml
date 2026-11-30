@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: "Ausführung: vollständig / kompakt / TMDB-Themen / EPG-Offline-Test / Waipu-Fortsetzung"
+        description: "Ausführung: vollständig / kompakt / TMDB-Themen / EPG-Offline-Test / Waipu- oder Joyn-Fortsetzung"
         type: choice
         required: true
         default: full
@@ -16,6 +16,7 @@ on:
           - themes
           - epg-test
           - waipu-recovery
+          - joyn-recovery
       waipu_epg_days:
         description: "Waipu EPG-Horizont (3/7 nur epg-test)"
         type: choice
@@ -208,12 +209,95 @@ jobs:
             *) echo 'Waipu recovery incomplete or failed.'; exit 1 ;;
           esac
 
+  joyn-recovery:
+    name: Continue Joyn EPG and matching only (no publication)
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.run_mode == 'joyn-recovery' }}
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+      DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Validate full recovery configuration and durable checkpoint availability
+        env:
+          EPG_RUN_MODE: joyn-recovery
+          EPG_WAIPU_DAYS: ${{ inputs.waipu_epg_days }}
+          EPG_JOYN_DAYS: ${{ inputs.joyn_epg_days }}
+          EPG_XMLTV_DAYS: ${{ inputs.xmltv_epg_days }}
+        run: |
+          node scripts/epg-horizon-config.mjs
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test -n "$DATA_CHECKPOINT_BUCKET"
+      - run: npm ci
+      - name: Restore validated published inputs locally (read-only network)
+        run: |
+          npm run tmdb:restore
+          npm run waipu:restore
+          npm run joyn:restore
+      - name: Authenticate for existing private checkpoint only
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Restore verified Joyn checkpoint and circuit
+        id: restore
+        run: node scripts/durable-data-checkpoint.mjs restore joyn
+      - name: Require existing verified checkpoint and source health
+        env:
+          RESTORE_STATE: ${{ steps.restore.outputs.restore_state }}
+        run: |
+          test "$RESTORE_STATE" = restored
+          test -f artifacts/joyn-sync/source-health.json
+      - name: Continue the original bounded EPG and matching loop only
+        id: sync
+        continue-on-error: true
+        env:
+          JOYN_EPG_REQUEST_BUDGET: '500'
+          JOYN_ALGOLIA_REQUEST_BUDGET: '3600'
+          JOYN_SERIES_DETAIL_REQUEST_BUDGET: '100'
+          JOYN_TMDB_REQUEST_BUDGET: '6000'
+          JOYN_TMDB_DETAIL_REQUEST_BUDGET: '300'
+          TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
+          TMDB_LANGUAGE: de-DE
+          TMDB_COUNTRY: DE
+        run: npm run joyn:catalog -- --matching-recovery-only
+      - name: Save progress and circuit to the existing private checkpoint
+        id: save
+        if: ${{ always() && !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.restore_state == 'restored' && steps.sync.outcome != 'skipped' && steps.sync.outcome != '' }}
+        run: node scripts/durable-data-checkpoint.mjs upload joyn
+      - name: Verify the saved checkpoint
+        id: probe
+        if: ${{ always() && !cancelled() && steps.save.outcome == 'success' }}
+        run: node scripts/durable-data-checkpoint.mjs probe joyn
+      - name: Require successful matching and verified saved checkpoint (no publication)
+        if: ${{ always() && !cancelled() }}
+        env:
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          test "$PROBE_OUTCOME" = success
+          test "$SYNC_OUTCOME" = success
+          echo 'Matching stage completed; publication and final validation still required.'
+
   night-gate:
     name: Enforce one trusted scheduled night per Berlin day
     if: >-
       ${{ github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-          inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery' }}
+          inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery' && inputs.run_mode != 'joyn-recovery' }}
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
