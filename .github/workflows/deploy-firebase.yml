@@ -307,7 +307,7 @@ jobs:
 
       - name: Match and publish curated 228-station Waipu catalog
         id: waipu_catalog
-        if: ${{ ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && steps.waipu_sync.outcome == 'success' }}
+        if: ${{ ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && steps.waipu_sync.outcome == 'success' && steps.waipu_sync.outputs.sync_status == 'complete' }}
         continue-on-error: true
         env:
           WAIPU_CATALOG_LIVE: '1'
@@ -1017,8 +1017,15 @@ jobs:
 
       - name: Report failed scheduled Waipu refresh
         if: ${{ always() && ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && (steps.waipu_sync.outcome != 'success' || steps.waipu_catalog.outcome != 'success') }}
+        env:
+          WAIPU_SYNC_RESULT: ${{ steps.waipu_sync.outputs.sync_status }}
         run: |
-          echo "::error::Waipu refresh failed; the last validated catalog remained in public/waipu-live."
+          case "$WAIPU_SYNC_RESULT" in
+            paused_request_budget|paused_rate_limit)
+              echo "::error::Waipu refresh incomplete ($WAIPU_SYNC_RESULT); saved checkpoint requires continuation. No new complete Waipu catalog published."
+              ;;
+            *) echo "::error::Waipu refresh failed; the last validated catalog remained in public/waipu-live." ;;
+          esac
           exit 1
 
       - name: Report failed Joyn refresh
