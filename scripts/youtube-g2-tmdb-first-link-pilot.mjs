@@ -31,7 +31,8 @@ const validVideoId = id => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))
 
 export async function loadPublicMovieHubIndex(request = fetch) {
   const response = await request(PUBLIC_INDEX, {
-    headers: { accept: 'application/json' },
+    headers: { accept: 'application/json', 'cache-control': 'no-cache' },
+    cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(25000),
   })
