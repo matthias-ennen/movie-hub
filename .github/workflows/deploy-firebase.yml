@@ -181,10 +181,12 @@ jobs:
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
 
       - name: Restore verified private TMDB checkpoint
+        id: recovery_restore_tmdb
         if: ${{ ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
         run: node scripts/durable-data-checkpoint.mjs restore tmdb
 
       - name: Restore verified private Waipu checkpoint and cache
+        id: recovery_restore_waipu
         if: ${{ ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
         run: node scripts/durable-data-checkpoint.mjs restore waipu
 
@@ -215,8 +217,25 @@ jobs:
           restore-keys: joyn-14-v1-
 
       - name: Restore verified private Joyn checkpoint and cache
+        id: recovery_restore_joyn
         if: ${{ ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]') || contains(github.event.head_commit.message, '[joyn-refresh]')) && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
         run: node scripts/durable-data-checkpoint.mjs restore joyn
+
+      - name: Observe private recovery progress and circuit states (read-only)
+        id: recovery_checkpoint_diagnostic
+        if: ${{ always() && !cancelled() && inputs.nightly_chain && env.MOVIEHUB_LIGHT_MODE != 'true' }}
+        continue-on-error: true
+        env:
+          RECOVERY_TMDB_RESTORE_OUTCOME: ${{ steps.recovery_restore_tmdb.outcome }}
+          RECOVERY_TMDB_RESTORE_STATE: ${{ steps.recovery_restore_tmdb.outputs.restore_state }}
+          RECOVERY_TMDB_RESTORE_SAVED_AT: ${{ steps.recovery_restore_tmdb.outputs.restore_saved_at }}
+          RECOVERY_WAIPU_RESTORE_OUTCOME: ${{ steps.recovery_restore_waipu.outcome }}
+          RECOVERY_WAIPU_RESTORE_STATE: ${{ steps.recovery_restore_waipu.outputs.restore_state }}
+          RECOVERY_WAIPU_RESTORE_SAVED_AT: ${{ steps.recovery_restore_waipu.outputs.restore_saved_at }}
+          RECOVERY_JOYN_RESTORE_OUTCOME: ${{ steps.recovery_restore_joyn.outcome }}
+          RECOVERY_JOYN_RESTORE_STATE: ${{ steps.recovery_restore_joyn.outputs.restore_state }}
+          RECOVERY_JOYN_RESTORE_SAVED_AT: ${{ steps.recovery_restore_joyn.outputs.restore_saved_at }}
+        run: node scripts/recovery-checkpoint-observation.mjs
 
       - name: Restore validated live TMDB data for code deploy
         if: ${{ (github.event_name == 'push' && !contains(github.event.head_commit.message, '[waipu-refresh]')) || env.MOVIEHUB_LIGHT_MODE == 'true' }}
@@ -996,6 +1015,15 @@ jobs:
             public/joyn-live/index.json
             public/tv-runtime/index.json
           if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload private recovery progress counts only
+        if: ${{ always() && steps.recovery_checkpoint_diagnostic.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: recovery-checkpoint-counts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/recovery-checkpoint-counts.json
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload recovery state diagnostic
