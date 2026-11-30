@@ -189,11 +189,17 @@ jobs:
       - name: Save progress and circuit to the existing private checkpoint
         id: save
         if: ${{ always() && !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.restore_state == 'restored' && steps.sync.outcome != 'skipped' && steps.sync.outcome != '' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.restore.outputs.restore_generation }}
         run: node scripts/durable-data-checkpoint.mjs upload waipu
       - name: Verify the saved checkpoint
         id: probe
         if: ${{ always() && !cancelled() && steps.save.outcome == 'success' }}
-        run: node scripts/durable-data-checkpoint.mjs probe waipu
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.save.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe waipu
       - name: Report complete, resumable pause or failure without publication
         if: ${{ always() && !cancelled() }}
         env:
@@ -277,11 +283,17 @@ jobs:
       - name: Save progress and circuit to the existing private checkpoint
         id: save
         if: ${{ always() && !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.restore_state == 'restored' && steps.sync.outcome != 'skipped' && steps.sync.outcome != '' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.restore.outputs.restore_generation }}
         run: node scripts/durable-data-checkpoint.mjs upload joyn
       - name: Verify the saved checkpoint
         id: probe
         if: ${{ always() && !cancelled() && steps.save.outcome == 'success' }}
-        run: node scripts/durable-data-checkpoint.mjs probe joyn
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.save.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe joyn
       - name: Require successful matching and verified saved checkpoint (no publication)
         if: ${{ always() && !cancelled() }}
         env:

@@ -25,16 +25,27 @@ async function put(root, path, data) {
 }
 
 function fakeBucket() {
-  const objects = new Map()
+  const objects = new Map(), generations = new Map()
+  let sequence = 0
   return {
     objects,
     async upload(path, { destination }) {
       objects.set(destination, await readFile(path))
+      generations.set(destination, String(++sequence))
     },
-    file(name) {
+    file(name, options = {}) {
       return {
-        async save(value) { objects.set(name, Buffer.from(value)) },
+        async getMetadata() {
+          if (!objects.has(name)) throw Object.assign(new Error('missing'), { code: 404 })
+          return [{ generation: generations.get(name) }]
+        },
+        async save(value, settings = {}) {
+          const actual = objects.has(name) ? Number(generations.get(name)) : 0
+          if (settings.preconditionOpts?.ifGenerationMatch !== actual) throw Object.assign(new Error('generation conflict'), {code:412})
+          objects.set(name, Buffer.from(value)); generations.set(name, String(++sequence))
+        },
         async download({ destination } = {}) {
+          if (options.generation && options.generation !== generations.get(name)) throw Object.assign(new Error('missing generation'), {code:404})
           const bytes = objects.get(name)
           if (!bytes) throw Object.assign(new Error('missing'), { code: 404 })
           if (destination) await writeFile(destination, bytes)
@@ -81,7 +92,7 @@ describe('durable checkpoint', () => {
     await put(root, 'artifacts/joyn-sync/checkpoint.json', { kind: 'joyn-sync-checkpoint', schemaVersion: 1, windows: { '1000_2000': { count: 1 } } })
     await put(root, 'artifacts/joyn-sync/cache/1000_2000.json', { from: 1000, to: 2000, items: [{ id: 1 }] })
     for (const name of ['match-cache', 'lookup-cache', 'metadata-cache']) await put(root, `artifacts/joyn-live/${name}.json`, { kind: name, entries: [1] })
-    await uploadCheckpoint({ root, group: 'joyn', bucket })
+    await uploadCheckpoint({ root, group: 'joyn', bucket, expectedGeneration: '0' })
     await rm(join(root, 'artifacts'), { recursive: true })
     await downloadCheckpoint({ root, group: 'joyn', bucket })
     expect(JSON.parse(await readFile(join(root, 'artifacts/joyn-sync/cache/1000_2000.json'))).items).toHaveLength(1)
@@ -104,7 +115,7 @@ describe('durable checkpoint', () => {
     })
     await put(root, 'artifacts/waipu-sync/cache/grid/example.json', { kind: 'grid' })
     await put(root, 'artifacts/waipu-live/match-decisions.json', { decisions: [1] })
-    const pointer = await uploadCheckpoint({ root, group: 'waipu', bucket })
+    const pointer = await uploadCheckpoint({ root, group: 'waipu', bucket, expectedGeneration: '0' })
     await rm(join(root, 'artifacts'), { recursive: true })
     await downloadCheckpoint({ root, group: 'waipu', bucket })
     expect(JSON.parse(await readFile(join(root, 'artifacts/waipu-sync/cache/grid/example.json')))).toEqual({ kind: 'grid' })
@@ -117,7 +128,7 @@ describe('durable checkpoint', () => {
     const bucket = fakeBucket()
     const original = { kind: 'tmdb-change-state', version: 1, pending: { movie: [] } }
     await put(root, 'artifacts/tmdb-data/state.json', original)
-    const pointer = await uploadCheckpoint({ root, group: 'tmdb', bucket })
+    const pointer = await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
     const corrupt = Buffer.from(bucket.objects.get(pointer.object))
     corrupt[0] ^= 0xff
     bucket.objects.set(pointer.object, corrupt)
@@ -130,7 +141,7 @@ describe('durable checkpoint', () => {
     const bucket = fakeBucket()
     const committed = { kind: 'tmdb-change-state', version: 1, pending: { movie: [42] } }
     await put(root, 'artifacts/tmdb-data/state.json', committed)
-    await uploadCheckpoint({ root, group: 'tmdb', bucket })
+    await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
     await put(root, 'artifacts/tmdb-data/state.next.json', { generatedAt: 'stale' })
     await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: {} })
     await downloadCheckpoint({ root, group: 'tmdb', bucket })
@@ -161,7 +172,7 @@ describe('durable checkpoint', () => {
     })
     await mkdir(join(root, 'artifacts/waipu-sync/cache'), { recursive: true })
     await symlink('/etc/passwd', join(root, 'artifacts/waipu-sync/cache/unsafe'))
-    await expect(uploadCheckpoint({ root, group: 'waipu', bucket })).rejects.toThrow('link or special file')
+    await expect(uploadCheckpoint({ root, group: 'waipu', bucket, expectedGeneration: '0' })).rejects.toThrow('link or special file')
     expect(bucket.objects.size).toBe(0)
   })
 
@@ -173,6 +184,38 @@ describe('durable checkpoint', () => {
     expect(JSON.parse(await readFile(join(root, 'artifacts/tmdb-data/state.json')))).toHaveProperty('kind', 'tmdb-change-state')
   })
 
+  it('cannot overwrite newer progress using a stale observed generation', async () => {
+    const root=await workspace(), bucket=fakeBucket()
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[]}})
+    const initial=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})
+    const observed=await downloadCheckpoint({root,group:'tmdb',bucket})
+    expect(observed.pointerGeneration).toMatch(/^[1-9][0-9]*$/)
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[42]}})
+    const newer=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:observed.pointerGeneration})
+    await expect(uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:observed.pointerGeneration})).rejects.toMatchObject({code:412})
+    await expect(uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})).rejects.toMatchObject({code:412})
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true,expectedSha256:initial.sha256})).rejects.toThrow('snapshot changed')
+    expect((await downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true,expectedSha256:newer.sha256})).sha256).toBe(newer.sha256)
+  })
+  it('does not interpret a disappeared pointer version as a first-time bootstrap', async () => {
+    const root=await workspace(), bucket=fakeBucket()
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[]}})
+    await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options={})=>{
+      const handle=file(name,options)
+      if(name.endsWith('/latest.json')&&options.generation)
+        handle.download=async()=>{throw Object.assign(new Error('version disappeared'),{code:404})}
+      return handle
+    }
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket})).rejects.toMatchObject({code:404})
+  })
+  it('requires explicit generation evidence and rejects a missing probe', async () => {
+    const root=await workspace(), bucket=fakeBucket()
+    await expect(uploadCheckpoint({root,group:'tmdb',bucket})).rejects.toThrow('requires the generation')
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true})).rejects.toThrow('remote snapshot missing')
+    expect(await downloadCheckpoint({root,group:'tmdb',bucket})).toBeNull()
+  })
   it('restores the private snapshot before Waipu is started and saves committed TMDB state', async () => {
     const workflow = await readFile('.github/workflows/deploy-firebase.yml', 'utf8')
     const restore = workflow.indexOf('Restore verified private Waipu checkpoint and cache')
