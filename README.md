@@ -2,9 +2,20 @@
 
 Movie Hub ist eine persönliche, TV-optimierte Filmzentrale für Fire TV, Android-Smartphones und Tablets. Die Anwendung bündelt Filme und Serien aus Streaming-Diensten sowie linearem Fernsehen über Waipu und Joyn in einer gemeinsamen Oberfläche und verbindet Streaming-Verfügbarkeit mit persönlichen Bewertungen, Listen, eigenen Medien und TMDB-Daten.
 
-**Aktueller Betrieb (30.11.2026):** `MovieHub Test Data Pipeline` in GitHub Actions, manuell; automatischer Datenzeittrigger und dessen täglicher GitHub-Zeitplan-Watchdog pausiert. Während AP 00 ist der Full-Modus weiterhin ein ausdrücklich ausgelöster produktiver Referenzlauf mit bestehendem Firebase-Publish-Gate, noch keine isolierte Testumgebung. Die künftige Trennung von Test- und Produktivdaten ist Teil der Google-Cloud-Migration. Aktueller Arbeitsstand: [#885](https://github.com/matthias-ennen/movie-hub/issues/885).
+**Aktueller Betrieb (30.11.2026):** `MovieHub Test Data Pipeline` in GitHub Actions, manuell; automatischer Datenzeittrigger und dessen täglicher GitHub-Zeitplan-Watchdog pausiert. Während AP 00 ist der Full-Modus weiterhin ein ausdrücklich ausgelöster produktiver Referenzlauf mit bestehendem Firebase-Publish-Gate, noch keine isolierte Testumgebung. Die künftige Trennung von Test- und Produktivdaten ist Teil der Google-Cloud-Migration. Aktueller Arbeitsstand: [#922](https://github.com/matthias-ennen/movie-hub/issues/922).
 
-## Aktueller Arbeitsstand – 16. November 2026
+## Verbindlicher aktueller Fahrplan – 30.11.2026
+
+1. **Aktiv: [#922 – AP 00 Ist-Zustand stabilisieren](https://github.com/matthias-ennen/movie-hub/issues/922).** Wiederanlauf nach längeren Pausen, kontrollierter Neuaufbau, vollständiger GitHub-Referenzlauf, dokumentierte Nutzer-Zwischenabnahme.
+2. **Danach: [#923 – AP 01 Google Cloud Production Pipeline](https://github.com/matthias-ennen/movie-hub/issues/923).** Gemeinsame versionierte Logik, isolierte manuelle GitHub-Testpipeline, eigenständige Cloud-Produktion und abgesicherte GitHub-Steuerung, Cloud-Referenzlauf und Nutzerabnahme.
+3. **Danach erst [#885](https://github.com/matthias-ennen/movie-hub/issues/885)** am dokumentierten fachlichen Wiedereinstieg fortsetzen, dann #889, restliche #838 Phase A, #858 Phase B, #838 Phase C, #391. Alle bleiben offen; keine fachliche Abnahme durch Infrastrukturarbeit.
+
+Rahmenissues #271 und #838 sind aktualisiert. GitHub-Datenzeittrigger und Zeitplan-Watchdog bleiben pausiert. Full-Modus bis Migration weiterhin ausdrücklich ausgelöster produktiver Referenzlauf, noch keine isolierte Testumgebung. Keine Änderung der App-Zugänge oder Repository-Sichtbarkeit. Historische Abschnitte und Prioritäten unten sind nicht aktuell; führende operative Dokumentation jeweils im aktiven Issue #922 bzw. später #923.
+
+---
+
+## Historischer Arbeitsstand – 16. November 2026
+
 
 **Neuer Chat / verbindlicher Wiedereinstieg:** [#838 – Curated/Custom Adapter, aktueller Issue-Kopf](https://github.com/matthias-ennen/movie-hub/issues/838). Dieser ist die führende laufende Übergabe; ältere Übergabedokumente sind historische Referenzen.
 
