@@ -22,6 +22,9 @@ export const FAILURE_REPORT_PATH='artifacts/youtube-g2/nightly-discovery/summary
 
 export function classifyNightlyFailure(error){
   const message=String(error?.message||'')
+  if(message==='G2_NIGHTLY_PUBLIC_INDEX_STALE')return 'public-index-stale'
+  if(['G2_NIGHTLY_PUBLIC_INDEX_NOT_TRUSTED','PUBLISHED_INDEX_FETCH_FAILED',
+    'PUBLISHED_INDEX_OVERSIZE'].includes(message))return 'public-index-unavailable-or-invalid'
   // Do not call a Cloud Storage 429 or RESOURCE_EXHAUSTED a YouTube rate-limit.
   if(/^YouTube API: HTTP (?:403|429) bei search \[(?:RATE_LIMITED|RATE_LIMIT_OR_QUOTA_UNCLASSIFIED|QUOTA_OR_RATE_LIMIT)\]/.test(message))
     return 'youtube-rate-limit'
