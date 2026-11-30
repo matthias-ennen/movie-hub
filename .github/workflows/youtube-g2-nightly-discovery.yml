@@ -94,7 +94,8 @@ jobs:
             if(!['youtube-rate-limit','youtube-quota-exhausted-unexpected',
                 'authorization-or-api-block','checkpoint-consistency',
                 'checkpoint-storage-transient','quota-preflight-or-monitoring',
-                'tmdb-source','other-unclassified'].includes(r.failureCategory)
+                'tmdb-source','public-index-stale','public-index-unavailable-or-invalid',
+                'other-unclassified'].includes(r.failureCategory)
               ||r.actualSearchCallsMeasured!==false
               ||r.searchCalls!==null&&!count(r.searchCalls)
               ||r.successfulSearchCalls!==null&&!count(r.successfulSearchCalls)
