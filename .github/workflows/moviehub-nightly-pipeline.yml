@@ -1,4 +1,4 @@
-name: MovieHub Nightly Pipeline
+name: MovieHub Test Data Pipeline
 
 on:
   # Automatic nightly schedule paused; use workflow_dispatch for manual runs.
@@ -67,7 +67,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh workflow run moviehub-nightly-pipeline.yml --ref main
-          echo 'Requested exactly one complete MovieHub Nightly Pipeline via workflow_dispatch.'
+          echo 'Requested exactly one complete MovieHub Test Data Pipeline via workflow_dispatch.'
 
   night-gate:
     name: Enforce one trusted scheduled night per Berlin day
@@ -89,7 +89,7 @@ jobs:
           DATA_WORKFLOW_TIMEZONE: Europe/Berlin
           DATA_WORKFLOW_HOUR: '0'
           DATA_WORKFLOW_MINUTE: '0'
-          DATA_WORKFLOW_NAME: MovieHub Nightly Pipeline
+          DATA_WORKFLOW_NAME: MovieHub Test Data Pipeline
         run: node scripts/check-data-workflow-schedule.mjs --gate
 
   discovery:

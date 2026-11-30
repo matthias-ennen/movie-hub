@@ -1,10 +1,8 @@
 name: Data Workflow Watchdog
 
 on:
-  schedule:
-    # One daily read-only check; timezone keeps 05:00 local through DST.
-    - cron: '0 5 * * *'
-      timezone: Europe/Berlin
+  # Daily schedule monitoring is paused while the data pipeline is manual-only.
+  # Manual invocation retains the original scheduled-run diagnostic.
   workflow_dispatch:
 
 permissions:
@@ -30,6 +28,6 @@ jobs:
           DATA_WORKFLOW_HOUR: '0'
           DATA_WORKFLOW_MINUTE: '0'
           DATA_WORKFLOW_MAX_DELAY_MINUTES: '60'
-          DATA_WORKFLOW_NAME: MovieHub Nightly Pipeline
+          DATA_WORKFLOW_NAME: MovieHub Test Data Pipeline
           DATA_WORKFLOW_EXPECTED_STATIONS: '228'
         run: npm run workflow:schedule:check

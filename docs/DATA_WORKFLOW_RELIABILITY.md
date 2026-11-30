@@ -306,7 +306,11 @@ eigene Grenze von 256 MiB; einzelne Tage behalten 64 MiB und Manifeste 8 MiB.
 Die tatsächliche entpackte Größe wird beim Einlesen des Streams begrenzt.
 Der abgebrochene Restore hatte keine neuen Daten veröffentlicht.
 
-## Aktueller Betrieb
+## Aktueller Betrieb – Übergangsphase 30.11.2026
+
+Die zentrale GitHub-Pipeline heißt `MovieHub Test Data Pipeline`. Workflow-Dateipfad, Run-Historie, Concurrency-Gruppe, Checkpoint- und Artefaktverträge bleiben absichtlich erhalten. Automatischer Datenzeittrigger und täglicher GitHub-Zeitplan-Watchdog sind pausiert. Der Watchdog bleibt manuell als historische Zeitplan-Diagnose aufrufbar. Die neue Bezeichnung allein stellt keine Testisolierung her: Der manuelle Full-Modus kann bis zur Cloud-Migration weiterhin Firebase produktiv aktualisieren, unter unveränderten Freigabe- und Readback-Gates. Künftige isolierte Testdaten und Cloud-Produktionsbetrieb sind noch umzusetzen. AP 00 prüft insbesondere Wiederanlauf nach längeren Pausen; kein stilles Aufweichen der Frische- und Budgetgrenzen.
+
+### Historischer Betrieb vor der Pause
 
 Der geplante `Deploy Firebase`-Datenlauf beginnt nominal um 00:17 Uhr
 `Europe/Berlin`. Der GitHub-Watchdog prüft einmal täglich um 05:00 Uhr
