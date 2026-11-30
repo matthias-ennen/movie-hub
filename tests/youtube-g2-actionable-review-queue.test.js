@@ -173,6 +173,25 @@ describe('G2: private lossless risk-prioritized review queue',()=>{
     expect(rr.matchStatus).toBe('review-no-eligible-video-details')
   })
 
+  it.each([
+    ['not-public','video-not-public'],
+    ['DE-explicitly-excluded','region-excluded'],
+    ['duration-unknown','video-duration-unknown'],
+    ['short-form-or-part','video-short-form-or-part'],
+    ['video-content-type-risk','video-content-type-risk'],
+    [undefined,'video-screening-rejected'],
+    ['untrusted-source-string','video-screening-rejected'],
+  ])('separates known metadata rejected by %s without publishing it', (screeningRejectionReason,lane)=>{
+    const x=fixture()
+    Object.assign(x.intake.items[3],{sourceTitle:'Known title',screeningRejectionReason})
+    const out=buildYoutubeActionableReviewQueue({...x,now})
+    expect(out).toMatchObject({pendingReview:2,publishedPlaylistLinks:2})
+    expect(out.lanes['missing-video-metadata']).toBeUndefined()
+    expect(out.items[3]).toMatchObject({lane,publicationStatus:'review-only',sourceVerifiedDEOffer:false,
+      screeningRejectionReason:lane==='video-screening-rejected'?null:screeningRejectionReason})
+    expect(JSON.stringify(out)).not.toContain('untrusted-source-string')
+  })
+
   it('rejects omitted, drifted, forged, duplicate and expired sources',()=>{
     const mutations=[
       x=>x.intake.processedVideoIds=3,

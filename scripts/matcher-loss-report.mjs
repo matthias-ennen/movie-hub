@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { projectYoutubeEpisodePlaylistHints } from './publish-youtube-episode-catalog-live.mjs'
 import { XMLTV_REVIEWED_STATIONS } from '../src/sources/xmltv/xmltvStationMappings.js'
 import { validatedXmltvTypeLossCounts } from './xmltv-type-loss-diagnostics.mjs'
+import { youtubeScreeningRejectionReason } from '../src/sources/adapters/youtubeContractMapper.js'
 
 export const LOSS_DIR = 'artifacts/matcher-loss-report'
 const INPUT = 'artifacts/matcher-loss-input'
@@ -17,7 +18,7 @@ const strings = v => Array.isArray(v) ? v.filter(x => typeof x === 'string') : [
 const reason = v => typeof v === 'string' && /^[\w-]{1,100}$/.test(v) ? v : 'unknown'
 const counts = rows => Object.fromEntries([...new Set(rows.map(x => x.reason))].sort()
   .map(k => [k, rows.filter(x => x.reason === k).length]))
-const category = r => /budget|technical|unavailable|missing_metadata|detail_missing|missing-video|incomplete|error/.test(r)
+const category = r => /budget|technical|unavailable|missing_metadata|detail_missing|missing-video|video-not-public|video-duration-unknown|incomplete|error/.test(r)
   ? 'technical-or-source-unavailable' : /unsupported_grid_genre|region-excluded|short-video|trailer-clip/.test(r)
     ? 'excluded' : 'unresolved'
 function candidate(c) {
@@ -147,6 +148,7 @@ export function youtubeLoss(research, queue, episode, episodeSummary, stageStatu
       matcherStatus: reason(r.matchStatus), metadata: { playlistClass: str(q?.playlistClass ?? r.editorialOfferHint),
         durationMinutes: num(r.minutes), queryVariants: strings(r.tmdbQueries), queryReason: str(r.curatedQueryReason),
         sourceDetailsAvailable: r.sourceVideoDetailAvailable === true, sourceStatus: reason(r.sourceStatus),
+        screeningRejectionReason: youtubeScreeningRejectionReason(q?.screeningRejectionReason ?? r.screeningRejectionReason),
         alternativeTvIds: (r.alternativeTvIds || []).filter(x => count(x) !== null), identityRisk: str(r.identityRisk),
         episodeMarker: e ? { season: num(e.canonicalEpisodeProposal?.seasonNumber ?? r.episodeMarker?.seasonNumber),
           episode: num(e.canonicalEpisodeProposal?.episodeNumber ?? r.episodeMarker?.episodeNumber) } : null },
@@ -157,6 +159,9 @@ export function youtubeLoss(research, queue, episode, episodeSummary, stageStatu
   const report = finish('youtube', stageStatus, total, total, matched, rows,
     { unit: 'unique-playlist-video', observedAt: research.summary.generatedAt, finalQueueAvailable: queueValid,
       scope: 'Playlist-to-TMDB. TMDB-to-YouTube discovery/known rechecks remain count-only in the chain report.' })
+  if (queueValid && queue.items.every(q => Object.hasOwn(q, 'screeningRejectionReason'))) {
+    report.sourceScreeningSeparated = true
+  }
   if (!queueValid && report.status === 'complete') report.status = 'partial-review-not-final'
   return report
 }
@@ -179,6 +184,7 @@ export async function writeMatcherLossReport({ env = process.env, input = readFi
     adapters: Object.fromEntries(adapters.map(a => [a.adapter,{ status:a.status, total:a.total,
       processed:a.processed, matched:a.matched, unprocessed:a.unprocessed, lossCount:a.lossCount,
       titleRows:a.rows.length, byReason:a.byReason, byCategory:a.byCategory ?? {},
+      ...(a.sourceScreeningSeparated ? { sourceScreeningSeparated:true } : {}),
       ...(a.unclassifiedTypeLossCounts ? { unclassifiedTypeLossCounts:a.unclassifiedTypeLossCounts } : {}) }])) }
   await writeFile(`${out}/summary.json`,JSON.stringify(summary,null,2)+'\n',{mode:0o600})
   console.log(JSON.stringify({kind:summary.kind,adapters:Object.fromEntries(adapters.map(a=>[a.adapter,{status:a.status,lossCount:a.lossCount}]))}))

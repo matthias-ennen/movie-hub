@@ -116,6 +116,16 @@ describe('full 100%-coverage YouTube G2 intake staging – user FREE/R&B source 
     expect(plan.items[0].stage).toBe('not-in-public-index-check-complete-catalog')
     expect(plan.items[0].newCatalogTitleCreated).toBe(false)
   })
+  it('preserves only known screening reasons from the source audit',()=>{
+    const {source,research}=fixture(2,1)
+    for(const [i,screeningRejectionReason] of ['duration-unknown','untrusted-value'].entries()){
+      Object.assign(source.audit.candidates[i],{screened:false,status:'review-screening-rejected',screeningRejectionReason})
+      Object.assign(research.rows[i],{sourceStatus:'review-screening-rejected',matchStatus:'review-no-eligible-video-details',topCandidates:[]})
+    }
+    const plan=planCompleteYoutubePlaylistIntake(source,research,{now:NOW})
+    expect(plan.items.map(x=>x.screeningRejectionReason)).toEqual(['duration-unknown',null])
+    expect(plan.items.every(x=>!x.automatedCatalogImport)).toBe(true)
+  })
   it('refuses missing, duplicate, stale, untrusted and reordered source identities',()=>{
     let {source,research}=fixture(3,2)
     research.rows.pop()

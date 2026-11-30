@@ -172,11 +172,13 @@ function youtubeReviewSummary({queue, intake, hints, films, step, reportedAt}) {
     open: reliable
       ? number(lanes['ambiguous-work-identity']) + ' mehrdeutige Werke · '
         + number(lanes['movie-versus-series']) + ' Film/Serie · '
-        + number(lanes['missing-video-metadata']) + ' Metadaten · '
+        + number(lanes['missing-video-metadata']) + ' fehlende Videometadaten · '
+        + number(['video-not-public','video-duration-unknown','video-short-form-or-part','video-content-type-risk','video-screening-rejected'].reduce((sum,k)=>sum+(lanes[k]||0),0)) + ' bei vorhandenen Metadaten durch Vorprüfung zurückgestellt · '
         + number(lanes['edition-or-source-conflict']) + ' Fassung/Quelle · '
         + number(queue.pendingReview - (lanes['ambiguous-work-identity'] || 0)
           - (lanes['movie-versus-series'] || 0)
           - (lanes['missing-video-metadata'] || 0)
+          - ['video-not-public','video-duration-unknown','video-short-form-or-part','video-content-type-risk','video-screening-rejected'].reduce((sum,k)=>sum+(lanes[k]||0),0)
           - (lanes['edition-or-source-conflict'] || 0)) + ' weitere · nur private Einzelfälle'
       : 'Private vollständige 1:1-Review-Queue erneut prüfen; keine Nullwerte vermuten',
   }

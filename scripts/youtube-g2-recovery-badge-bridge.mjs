@@ -87,6 +87,7 @@ export async function runCuratedMissingVideoRecovery({
       deRegionSignal: video.deRegionSignal,
       youtubeWatchUrl: video.watchUrl,
       screened: video.screening.eligible,
+      screeningRejectionReason: video.screening.rejectionReason,
       status: conflict ? 'review-conflicting-curation'
         : video.screening.eligible ? 'review-tmdb-work-identity' : 'review-screening-rejected',
       metadataRecoveryStatus: video.screening.eligible

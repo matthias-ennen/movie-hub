@@ -14,6 +14,7 @@ import {YOUTUBE_ALL_PLAYLIST_MODES,preferredConfiguredPlaylistMode} from './yout
 import {parseExplicitYoutubeEpisode} from './youtube-g2-series-episode-matching.mjs'
 import {createMembershipRequestAudit,membershipInputFingerprints} from './youtube-g2-membership-audit.mjs'
 import {readSharedYoutubeTmdbResponse} from './youtube-g2-adaptive-tmdb-cache.mjs'
+import {youtubeScreeningRejectionReason} from '../src/sources/adapters/youtubeContractMapper.js'
 
 export const CURATED_TMDB_MODE = 'CURATED_PLAYLIST_TMDB_PUBLIC_MEMBERSHIP_READ_ONLY'
 export const CURATED_TMDB_MAX_CASES = 200
@@ -175,6 +176,7 @@ export async function runCuratedTmdbMembership({
       // Historical field: overlap is now resolved by FREE precedence, not a conflict.
       hasPlaylistOfferConflict: false,
       sourceStatus: c.status, sourceVideoDetailAvailable: Boolean(c.videoTitle),
+      screeningRejectionReason: youtubeScreeningRejectionReason(c.screeningRejectionReason),
       playbackRoute: null, verifiedOfferType: null, verifiedTmdbId: null,
       verifiedDEPlayback: false, toImport: false, publicationPermitted: false,
     }

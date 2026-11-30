@@ -5,6 +5,7 @@
  */
 import { buildCuratedEditorialTitleIndex } from '../src/providers/youtubeCuratedEditorialIndex.js'
 import {classForPlaylistMode,modeForPlaylistClass,preferredConfiguredPlaylistMode} from './youtube-g2-curated-two-playlists.mjs'
+import {youtubeScreeningRejectionReason} from '../src/sources/adapters/youtubeContractMapper.js'
 const VID=/^[A-Za-z0-9_-]{11}$/
 const HINTS=new Set(['free','flatrate','ads','rent-buy','rent','buy'])
 const STATUSES=new Set([
@@ -73,6 +74,7 @@ export function planCompleteYoutubePlaylistIntake(source,research,{
       sourceTitle:safe(c.videoTitle)||null,channelTitle:safe(c.channelTitle)||null,
       sourceScreened:c.screened===true,
       sourceStatus:c.status,regionSignal:c.deRegionSignal||'unknown',
+      screeningRejectionReason:youtubeScreeningRejectionReason(c.screeningRejectionReason),
       durationMinutes:Number.isFinite(Number(c.minutes))?Number(c.minutes):null,
       suggestedFilmRef:ref,identityResearchStatus:r.matchStatus,
       publicCatalogMembership:r.publicIndexMembership,

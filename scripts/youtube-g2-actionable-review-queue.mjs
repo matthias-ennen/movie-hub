@@ -6,6 +6,7 @@ import {modeForPlaylistClass} from './youtube-g2-curated-two-playlists.mjs'
  * identity, playback permission, provider availability, or writes to MovieHub.
  */
 import {hasDominantFilmHypothesis} from '../src/providers/youtubeCuratedEditorialIndex.js'
+import {youtubeScreeningRejectionReason} from '../src/sources/adapters/youtubeContractMapper.js'
 
 export const G2_REVIEW_KIND='moviehub-youtube-g2-actionable-review-queue'
 export const G2_REVIEW_VERSION=1
@@ -90,10 +91,20 @@ function laneFor(item,research,rec,{competingVideoIds=[]}={}){
     &&item.durationMinutes<30)return {
       lane:'short-video-not-full-film',priority:3,
       nextAction:'Source duration is too short for a full film; do not turn a trailer/clip into a MovieHub movie link.'}
-  if(!item.sourceScreened||!item.sourceTitle
-    ||verdict==='review-no-eligible-video-details')return {
+  if(!item.sourceTitle)return {
       lane:'missing-video-metadata',priority:2,
       nextAction:'Check private/deleted/unavailable video and retry YouTube metadata; never guess film identity.'}
+  if(!item.sourceScreened||verdict==='review-no-eligible-video-details'){
+    const screening=youtubeScreeningRejectionReason(item.screeningRejectionReason)
+    const reason={
+      'not-public':['video-not-public','Source metadata is present; video is not public. Keep unlinked.'],
+      'DE-explicitly-excluded':['region-excluded','DE is explicitly excluded; keep unlinked.'],
+      'duration-unknown':['video-duration-unknown','Title metadata exists; duration is missing. Do not assume a full film.'],
+      'short-form-or-part':['video-short-form-or-part','Source duration does not establish a complete full-length film. Keep in review.'],
+      'video-content-type-risk':['video-content-type-risk','Source title suggests a trailer, part or other content risk. Do not assume a full film.'],
+    }[screening]??['video-screening-rejected','Source metadata exists but screening rejected it; exact reason not available. Keep in review.']
+    return {lane:reason[0],priority:2,nextAction:reason[1]}
+  }
   if(competingVideoIds.length)return {
     lane:'competing-video-routes',priority:1,
     nextAction:'Two strong video candidates propose the same TMDB film; inspect both exact versions and DE playback, then choose a route explicitly. FREE preference is not independent evidence.'}
@@ -209,6 +220,7 @@ export function buildYoutubeActionableReviewQueue({
       publicMembership:item.publicCatalogMembership,
       completeCatalogMembership:rec.completeCatalogMembership,
       matcherStatus:r.matchStatus,
+      screeningRejectionReason:youtubeScreeningRejectionReason(item.screeningRejectionReason),
       tmdbAlternatives:(Array.isArray(r.topCandidates)?r.topCandidates:[]).slice(0,3)
         .map(c=>({tmdbId:c.tmdbId,score:c.score,titleLevel:c.titleLevel,
           runtimeDelta:c.runtimeDelta})),

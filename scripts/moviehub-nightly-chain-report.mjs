@@ -36,7 +36,12 @@ function matcherLossSummary(raw,id,attempt,artifactId){
     const unclassified=n(a.byReason?.unclassified_media??a.byReason?.unclassified)
     const typeLossCounts=k==='xmltv'&&a.status==='counts-only-rights-restricted'&&unclassified!==null&&n(a.lossCount)!==null&&unclassified<=a.lossCount
       ?validatedXmltvTypeLossCounts(a.unclassifiedTypeLossCounts,unclassified):null
+    const screeningReasons=['missing-video-metadata','video-not-public','video-duration-unknown','video-short-form-or-part','video-content-type-risk','video-screening-rejected','region-excluded','short-video-not-full-film']
+    const screening=k==='youtube'&&a.sourceScreeningSeparated===true&&a.status==='complete'&&a.byReason&&typeof a.byReason==='object'&&!Array.isArray(a.byReason)
+      ?Object.fromEntries(screeningReasons.map(r=>[r,n(a.byReason[r]??0)])):null
+    const validScreening=screening&&Object.values(screening).every(v=>v!==null)&&n(a.lossCount)!==null&&Object.values(screening).reduce((s,v)=>s+v,0)<=a.lossCount
     return [k,{status:a.status,...countFields(a,['total','processed','matched','unprocessed','lossCount','titleRows']),
+      ...(validScreening?{sourceScreeningCounts:screening}:{}),
       ...(typeLossCounts?{unclassifiedTypeLossCounts:typeLossCounts}:{})}]
   }))
   return {artifact:`matcher-loss-report-${id}-${attempt}`,artifactId:n(Number(artifactId))||null,adapters}
@@ -340,6 +345,7 @@ export function nightlyMarkdown(report){
       '- Beobachtete Nichtzuordnungen (ohne Top-N-Limit), getrennt nach Adapter. Artefakt: `'+report.matcherLoss.artifact+'`'+(report.run&&report.matcherLoss.artifactId?' ([Verlustbericht herunterladen]('+report.run.url+'/artifacts/'+report.matcherLoss.artifactId+'))':report.run?' (Upload nicht bestätigt; [Nightly-Artefakte]('+report.run.url+'#artifacts))':' (Upload nicht bestätigt)'),
       ...Object.entries(report.matcherLoss.adapters).map(([k,a])=>'- '+k+': '+(a?`${fmt(a.lossCount)} Nichtzuordnungen, ${fmt(a.titleRows)} Titelzeilen, ${fmt(a.unprocessed)} nicht bearbeitet; ${a.status}`:'nicht verfügbar')),
       ...(report.matcherLoss.adapters.xmltv?.unclassifiedTypeLossCounts?[(()=>{const t=report.matcherLoss.adapters.xmltv.unclassifiedTypeLossCounts;return `- XMLTV-Typverluste: ${fmt(t.explicitTypeConflict)} widersprüchlich · ${fmt(t.peerResolverUnavailable)} Peer-Prüfung nicht verfügbar · ${fmt(t.noConfirmedPeerNoCategory)} ohne Kategorie und bestätigten Peer · ${fmt(t.noConfirmedPeerUnclassifiedCategory)} unspezifische Kategorie ohne bestätigten Peer · ${fmt(t.peerProjectionRejected)} Peer-Projektion abgelehnt`})()]:[]),
+      ...(report.matcherLoss.adapters.youtube?.sourceScreeningCounts?[(()=>{const s=report.matcherLoss.adapters.youtube.sourceScreeningCounts;return `- YouTube-Quellverluste: ${fmt(s['missing-video-metadata'])} Metadaten fehlen/nicht auswertbar · ${fmt(s['video-not-public'])} nicht öffentlich · ${fmt(s['video-duration-unknown'])} Dauer unbekannt · ${fmt(s['video-short-form-or-part']+s['short-video-not-full-film'])} Kurzform/Teil · ${fmt(s['video-content-type-risk'])} Inhaltsrisiko · ${fmt(s['video-screening-rejected'])} Vorprüfung ohne Detailgrund · ${fmt(s['region-excluded'])} DE ausgeschlossen`})()]:[]),
       '- XMLTV: nur anonyme Gründe/Zählwerte gemäß Quellenrechte-Gate; keine Originaltitel. YouTube: Playlist-Zuordnung, Discovery/Rechecks separat oben/unten im Bericht.',
     ]:['- Kein bestätigter Verlustbericht aus diesem Lauf verfügbar.']),'',
     ...timingMarkdown(report.phaseTimings),
