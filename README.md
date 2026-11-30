@@ -2,7 +2,7 @@
 
 Movie Hub ist eine persönliche, TV-optimierte Filmzentrale für Fire TV, Android-Smartphones und Tablets. Die Anwendung bündelt Filme und Serien aus Streaming-Diensten sowie linearem Fernsehen über Waipu und Joyn in einer gemeinsamen Oberfläche und verbindet Streaming-Verfügbarkeit mit persönlichen Bewertungen, Listen, eigenen Medien und TMDB-Daten.
 
-**Aktueller Nightly-Zeitplan (ab 21.11.2026):** täglich 00:00 Uhr Europe/Berlin. GitHub kann den tatsächlichen Start verzögern. Der reguläre Lauf und die nachgelagerte Überwachung bleiben unverändert verkettet.
+**Aktueller Betrieb (30.11.2026):** `MovieHub Test Data Pipeline` in GitHub Actions, manuell; automatischer Datenzeittrigger und dessen täglicher GitHub-Zeitplan-Watchdog pausiert. Während AP 00 ist der Full-Modus weiterhin ein ausdrücklich ausgelöster produktiver Referenzlauf mit bestehendem Firebase-Publish-Gate, noch keine isolierte Testumgebung. Die künftige Trennung von Test- und Produktivdaten ist Teil der Google-Cloud-Migration. Aktueller Arbeitsstand: [#885](https://github.com/matthias-ennen/movie-hub/issues/885).
 
 ## Aktueller Arbeitsstand – 16. November 2026
 
