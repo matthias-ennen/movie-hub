@@ -181,7 +181,7 @@ function pointerPath(group) {
 }
 
 function validGeneration(value) {
-  return typeof value === 'string' && /^(0|[1-9]\\d*)$/.test(value) && Number.isSafeInteger(Number(value))
+  return typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value))
 }
 
 async function readPointer(bucket, group) {
