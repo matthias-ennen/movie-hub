@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -261,6 +261,11 @@ async function main() {
     const pointer = mode === 'upload'
       ? await uploadCheckpoint({ root, group, bucket })
       : await downloadCheckpoint({ root, group, bucket, apply: mode === 'restore' })
+    if (mode === 'restore' && process.env.GITHUB_OUTPUT) {
+      const savedAt = typeof pointer?.savedAt === 'string' ? Date.parse(pointer.savedAt) : NaN
+      const timestamp = Number.isFinite(savedAt) ? new Date(savedAt).toISOString() : ''
+      await appendFile(process.env.GITHUB_OUTPUT, `restore_state=${pointer ? 'restored' : 'missing'}\nrestore_saved_at=${timestamp}\n`)
+    }
     console.log(`Checkpoint ${group} ${mode}: ${pointer ? `${pointer.savedAt}, ${pointer.size} bytes` : 'no remote snapshot; local cache retained'}`)
   } finally {
     await deleteApp(app)
