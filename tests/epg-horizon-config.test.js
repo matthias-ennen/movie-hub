@@ -38,7 +38,7 @@ async function exercise(horizons){
 describe('EPG horizon contract and isolated fixture exercises',()=>{
   it('defaults to all 14 for the existing reference path',()=>{
     expect(resolveEpgConfig().horizons).toEqual({waipu:14,joyn:14,xmltv:14})
-    for(const mode of ['full','compact','themes'])expect(()=>resolveEpgConfig({mode,joyn:3})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
+    for(const mode of ['full','compact','themes','waipu-recovery'])expect(()=>resolveEpgConfig({mode,joyn:3})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
   })
   it('rejects invalid values rather than silently clamping',()=>{
     for(const bad of [0,5,10,15,'03','3.0',null,true,'',NaN])expect(()=>parseEpgDays(bad)).toThrow('EPG_HORIZON_INVALID')
@@ -71,5 +71,21 @@ describe('EPG horizon contract and isolated fixture exercises',()=>{
     const result=await exercise(config.horizons)
     await mkdir('artifacts',{recursive:true})
     await writeFile('artifacts/epg-horizon-test.json',JSON.stringify({kind:'epg-horizon-fixture-test',...config,result,liveRequests:0,publication:false},null,2)+'\n')
+  })
+})
+
+
+describe('Waipu-only recovery workflow boundary',()=>{
+  it('does not enter the normal chain and preserves existing budget, restore and probe',async()=>{
+    const workflow=await readFile('.github/workflows/moviehub-nightly-pipeline.yml','utf8')
+    const job=workflow.slice(workflow.indexOf('  waipu-recovery:\n'),workflow.indexOf('  night-gate:\n'))
+    expect(job).toContain("github.ref == 'refs/heads/main'")
+    expect(job).toContain("github.event_name == 'workflow_dispatch'")
+    expect(job).toContain('group: firebase-production')
+    expect(job).toContain("WAIPU_SYNC_REQUEST_BUDGET: '5000'")
+    expect(job).toContain('test "$RESTORE_STATE" = restored')
+    expect(job).toContain('node scripts/durable-data-checkpoint.mjs probe waipu')
+    expect(job).not.toMatch(/firebase-tools|waipu:catalog|--reset-circuit|gh workflow run/)
+    expect(workflow).toContain("inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery'")
   })
 })

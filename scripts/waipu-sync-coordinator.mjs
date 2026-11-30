@@ -447,13 +447,27 @@ export async function runWaipuSync(options = {}) {
         for (const station of selectedStations) {
           const key = taskKey(station.id, slot)
           metrics.slotsConsidered += 1
-          if (shouldProcessSlot(state.slots[key], slot, runStartedAt, nearFutureMs, refreshIntervalMs)) {
-            tasks.push({ key, station, slot })
+          const checkpoint = state.slots[key]
+          if (shouldProcessSlot(checkpoint, slot, runStartedAt, nearFutureMs, refreshIntervalMs)) {
+            tasks.push({ key, station, slot, missing: !checkpoint })
           } else {
-            metrics.slotsSkippedByCheckpoint += 1
+            // A checkpoint is not a substitute for its original grid payload.
+            // A missing file is re-planned; a corrupt file still fails closed.
+            const record = await cache.read('grid', key)
+            if (!record) {
+              tasks.push({ key, station, slot, missing: true })
+            } else if (!Array.isArray(record.value)) {
+              throw new WaipuSyncError('CACHE_CORRUPT')
+            } else {
+              metrics.slotsSkippedByCheckpoint += 1
+            }
           }
         }
       }
+      // Explicit recovery sessions fill gaps before refreshing already known
+      // slots; all scheduled refreshes remain required for a complete status.
+      // The original request gate and circuit are unchanged.
+      if (options.recoveryFirst === true) tasks.sort((a,b) => Number(b.missing) - Number(a.missing))
       metrics.slotsPlanned = tasks.length
 
       for (let taskIndex = 0; taskIndex < tasks.length; taskIndex += 1) {
@@ -592,6 +606,7 @@ async function main() {
     stage: options.stage,
     resetCircuit: options.resetCircuit,
     approvedStage: process.env.WAIPU_SYNC_APPROVED_STAGE,
+    recoveryFirst: process.env.WAIPU_SYNC_RECOVERY_FIRST === '1',
     requestBudget: process.env.WAIPU_SYNC_REQUEST_BUDGET,
     paceMs: process.env.WAIPU_SYNC_PACE_MS,
     jitterMs: process.env.WAIPU_SYNC_JITTER_MS,
