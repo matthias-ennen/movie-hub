@@ -8,9 +8,11 @@ const known=read('youtube-g2-global-known-no-search')
 const deploy=read('deploy-firebase')
 const watchdog=read('data-workflow-watchdog')
 
-describe('single permanently chained 00:00 Europe/Berlin production night (#388)',()=>{
-  it('uses exactly one scheduled night start and no obsolete independent 20:17/22:17/00:17 starts',()=>{
-    expect(chain).toMatch(/- cron: '0 0 \* \* \*'\n\s+timezone: Europe\/Berlin/)
+describe('single central production night, manual-only during cloud migration (#388)',()=>{
+  it('keeps the automatic night paused while retaining one central manual entry point',()=>{
+    expect(chain).not.toMatch(/^  schedule:/m)
+    expect(chain).not.toMatch(/^\s*- cron:/m)
+    expect(chain).toMatch(/^  workflow_dispatch:/m)
     for(const s of [nightly,known,deploy]){
       expect(s).not.toMatch(/^  schedule:/m)
       expect(s).toContain('  workflow_call:')
