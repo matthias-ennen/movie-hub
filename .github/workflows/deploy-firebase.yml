@@ -443,6 +443,8 @@ jobs:
       - name: Save verified private Joyn checkpoint and cache
         id: joyn_checkpoint_upload
         if: ${{ always() && (steps.joyn_catalog.outcome == 'success' || steps.joyn_catalog.outcome == 'failure') && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.recovery_restore_joyn.outputs.restore_generation }}
         run: |
           if [ -f artifacts/joyn-sync/checkpoint.json ]; then
             node scripts/durable-data-checkpoint.mjs upload joyn
@@ -452,7 +454,11 @@ jobs:
 
       - name: Probe uploaded private Joyn checkpoint and cache
         if: ${{ always() && steps.joyn_checkpoint_upload.outcome == 'success' && hashFiles('artifacts/joyn-sync/checkpoint.json') != '' }}
-        run: node scripts/durable-data-checkpoint.mjs probe joyn
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.joyn_checkpoint_upload.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe joyn
 
       - name: Build Joyn pilot playback overlay from Waipu events
         id: joyn_pilot_overlay
@@ -482,11 +488,17 @@ jobs:
       - name: Save verified private Waipu checkpoint and cache
         id: waipu_checkpoint_upload
         if: ${{ always() && ((github.event_name != 'push' && env.MOVIEHUB_LIGHT_MODE != 'true') || contains(github.event.head_commit.message, '[waipu-refresh]')) && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' && steps.waipu_sync.outcome != 'skipped' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.recovery_restore_waipu.outputs.restore_generation }}
         run: node scripts/durable-data-checkpoint.mjs upload waipu
 
       - name: Probe uploaded private Waipu checkpoint and cache
         if: ${{ always() && steps.waipu_checkpoint_upload.outcome == 'success' }}
-        run: node scripts/durable-data-checkpoint.mjs probe waipu
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.waipu_checkpoint_upload.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe waipu
 
       - name: Authenticate to Google Cloud
         id: gcp_auth
@@ -851,11 +863,17 @@ jobs:
       - name: Save verified private TMDB checkpoint
         id: tmdb_checkpoint_upload
         if: ${{ always() && steps.tmdb_change_commit.outcome == 'success' && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.recovery_restore_tmdb.outputs.restore_generation }}
         run: node scripts/durable-data-checkpoint.mjs upload tmdb
 
       - name: Probe uploaded private TMDB checkpoint
         if: ${{ always() && steps.tmdb_checkpoint_upload.outcome == 'success' }}
-        run: node scripts/durable-data-checkpoint.mjs probe tmdb
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.tmdb_checkpoint_upload.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe tmdb
 
       # The published TMDB generation has already been acknowledged and committed.
       # A personal-alert failure must not turn a valid catalog into a failed
