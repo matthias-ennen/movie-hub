@@ -128,6 +128,12 @@ jobs:
         continue-on-error: true
         run: npm run workflow:baseline
 
+      - name: Diagnose current recovery state (read-only)
+        id: recovery_diagnostic
+        if: ${{ inputs.nightly_chain && env.MOVIEHUB_LIGHT_MODE != 'true' }}
+        continue-on-error: true
+        run: node scripts/data-recovery-state.mjs
+
       - name: Restore title-candidate baseline
         id: title_candidate_state_cache
         continue-on-error: true
@@ -990,6 +996,15 @@ jobs:
             public/joyn-live/index.json
             public/tv-runtime/index.json
           if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload recovery state diagnostic
+        if: ${{ always() && steps.recovery_diagnostic.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: data-recovery-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/data-recovery-state.json
+          if-no-files-found: error
           retention-days: 30
 
       - name: Upload source schema diagnostics
