@@ -116,3 +116,25 @@ describe('YouTube read-only membership same-run episode handoff', () => {
     expect(matcher).toContain('audit,publicIndex: index,episodeReview,')
   })
 })
+
+
+describe('Waipu bounded recovery handoff', () => {
+  it('only admits the complete current sync to the matcher and still persists incomplete progress', async () => {
+    const workflow = await readFile('.github/workflows/deploy-firebase.yml', 'utf8')
+    const expression = workflow.match(/id: waipu_catalog\s+if: \$\{\{ ([^\n]+?) \}\}/)?.[1]
+    expect(expression).toBeTruthy()
+    const evaluate = Function('github', 'env', 'steps', 'contains', 'return ' + expression)
+    const github = {event_name: 'workflow_dispatch', event: {head_commit: {message: ''}}}
+    for (const outcome of ['success','failure','skipped']) {
+      for (const sync_status of ['complete','paused_request_budget','paused_rate_limit','failed',undefined]) {
+        expect(evaluate(github, {MOVIEHUB_LIGHT_MODE:'false'}, {waipu_sync:{outcome,outputs:{sync_status}}}, (a,b)=>a.includes(b))).toBe(outcome==='success'&&sync_status==='complete')
+      }
+    }
+    const save = workflow.slice(workflow.indexOf('name: Save verified private Waipu checkpoint and cache'),workflow.indexOf('name: Probe uploaded private Waipu checkpoint and cache'))
+    expect(save).toContain("steps.waipu_sync.outcome != 'skipped'")
+    expect(save).not.toContain('sync_status')
+    const coordinator = await readFile('scripts/waipu-sync-coordinator.mjs','utf8')
+    expect(coordinator).toContain('sync_status=${workflowStatus}')
+    expect(workflow).toContain('saved checkpoint requires continuation')
+  })
+})
