@@ -1145,6 +1145,18 @@ describe('Waipu local movie detail reuse', () => {
 
 
 describe('Waipu detail prefilter cache awareness', () => {
+  it('detail-only never enters matching or produces a catalog even below the prefilter limit',async()=>{
+    const cached=new Set(['a']),calls=[]
+    const fixture=buildFixture({programs:['a','b'].map(id=>gridProgram({id})),cachedProgramIds:cached,detailRecoveryOnly:true,
+      loadProgramDetail:async id=>{calls.push(id);cached.add(id);return detail({id})},searchTmdb:vi.fn(async()=>[])})
+    expect(await buildWaipuLiveCatalog(fixture)).toEqual({detailRecovery:{kind:'waipu-detail-recovery',status:'complete',missingBefore:1,processed:1,remaining:0,batchLimit:1,publicationAuthorized:false}})
+    expect(calls).toEqual(['b'])
+    expect(fixture.searchTmdb).not.toHaveBeenCalled()
+    const result=await buildWaipuLiveCatalog(fixture)
+    expect(result.detailRecovery.processed).toBe(0)
+    expect(calls).toHaveLength(1)
+  })
+
   it('retains the broad-prefilter fail-closed default without any detail calls',async()=>{
     vi.stubEnv('WAIPU_MAX_CANDIDATE_PROGRAMS','1')
     try{

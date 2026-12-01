@@ -38,7 +38,7 @@ async function exercise(horizons){
 describe('EPG horizon contract and isolated fixture exercises',()=>{
   it('defaults to all 14 for the existing reference path',()=>{
     expect(resolveEpgConfig().horizons).toEqual({waipu:14,joyn:14,xmltv:14})
-    for(const mode of ['full','compact','themes','waipu-recovery','joyn-recovery'])expect(()=>resolveEpgConfig({mode,joyn:3})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
+    for(const mode of ['full','compact','themes','waipu-recovery','joyn-recovery','waipu-detail-recovery'])expect(()=>resolveEpgConfig({mode,joyn:3})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
   })
   it('rejects invalid values rather than silently clamping',()=>{
     for(const bad of [0,5,10,15,'03','3.0',null,true,'',NaN])expect(()=>parseEpgDays(bad)).toThrow('EPG_HORIZON_INVALID')
@@ -78,7 +78,7 @@ describe('EPG horizon contract and isolated fixture exercises',()=>{
 describe('Waipu-only recovery workflow boundary',()=>{
   it('does not enter the normal chain and preserves existing budget, restore and probe',async()=>{
     const workflow=await readFile('.github/workflows/moviehub-nightly-pipeline.yml','utf8')
-    const job=workflow.slice(workflow.indexOf('  waipu-recovery:\n'),workflow.indexOf('  night-gate:\n'))
+    const job=workflow.slice(workflow.indexOf('  waipu-recovery:\n'),workflow.indexOf('  waipu-detail-recovery:\n'))
     expect(job).toContain("github.ref == 'refs/heads/main'")
     expect(job).toContain("github.event_name == 'workflow_dispatch'")
     expect(job).toContain('group: firebase-production')
@@ -94,7 +94,7 @@ describe('Waipu-only recovery workflow boundary',()=>{
 describe('Joyn-only matching recovery workflow boundary',()=>{
   it('uses the existing limits and verified circuit without entering publication',async()=>{
     const workflow=await readFile('.github/workflows/moviehub-nightly-pipeline.yml','utf8')
-    const job=workflow.slice(workflow.indexOf('  joyn-recovery:\n'),workflow.indexOf('  night-gate:\n'))
+    const job=workflow.slice(workflow.indexOf('  joyn-recovery:\n'),workflow.indexOf('  waipu-detail-recovery:\n'))
     expect(job).toContain("github.ref == 'refs/heads/main'")
     expect(job).toContain('group: firebase-production')
     expect(job).toContain("JOYN_ALGOLIA_REQUEST_BUDGET: '3600'")
@@ -104,5 +104,19 @@ describe('Joyn-only matching recovery workflow boundary',()=>{
     expect(job).toContain('--matching-recovery-only')
     expect(job).not.toMatch(/firebase-tools|--reset-circuit|gh workflow run/)
     expect(workflow).toContain("inputs.run_mode != 'joyn-recovery'")
+  })
+})
+
+describe('Waipu detail-only recovery workflow boundary',()=>{
+  it('requires verified current inputs, runs bounded detail-only CLI and excludes full chain',async()=>{
+    const workflow=await readFile('.github/workflows/moviehub-nightly-pipeline.yml','utf8')
+    const job=workflow.slice(workflow.indexOf('  waipu-detail-recovery:\n'),workflow.indexOf('  night-gate:\n'))
+    expect(job).toContain('group: firebase-production')
+    expect(job).toContain('test "$RESTORE_STATE" = restored')
+    expect(job).toContain("WAIPU_DETAIL_REQUEST_BUDGET: '10000'")
+    expect(job).toContain('--detail-recovery-only')
+    expect(job).toContain('node scripts/durable-data-checkpoint.mjs probe waipu')
+    expect(job).not.toMatch(/firebase-tools|joyn:catalog|--reset-circuit|gh workflow run|TMDB_API_READ_TOKEN/)
+    expect(workflow).toContain("inputs.run_mode != 'waipu-detail-recovery'")
   })
 })

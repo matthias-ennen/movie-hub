@@ -9,7 +9,7 @@ export function parseEpgDays(value){
   throw Error('EPG_HORIZON_INVALID')
 }
 export function resolveEpgConfig({mode='full',waipu=14,joyn=14,xmltv=14}={}){
-  if(!['full','compact','themes','epg-test','waipu-recovery','joyn-recovery'].includes(mode))throw Error('EPG_RUN_MODE_INVALID')
+  if(!['full','compact','themes','epg-test','waipu-recovery','joyn-recovery','waipu-detail-recovery'].includes(mode))throw Error('EPG_RUN_MODE_INVALID')
   const horizons={waipu:parseEpgDays(waipu),joyn:parseEpgDays(joyn),xmltv:parseEpgDays(xmltv)}
   if(mode!=='epg-test'&&Object.values(horizons).some(days=>days!==14))
     throw Error('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
