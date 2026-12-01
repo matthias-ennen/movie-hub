@@ -346,6 +346,7 @@ jobs:
           MOVIEHUB_SHARED_TMDB_RUN_STARTED_AT: ${{ steps.g2v_restore.outputs.started_at }}
           WAIPU_LIVE_OUTPUT: public/waipu-live
           WAIPU_DETAIL_REQUEST_BUDGET: '10000'
+          WAIPU_DETAIL_RECOVERY_FIRST: ${{ steps.recovery_admission.outputs.waipu_recovery_first == 'true' && '1' || '0' }}
           WAIPU_DETAIL_PACE_MS: '400'
           WAIPU_DETAIL_JITTER_MS: '75'
           WAIPU_TMDB_REQUEST_BUDGET: '6000'
