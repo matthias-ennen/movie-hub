@@ -1145,6 +1145,39 @@ describe('Waipu local movie detail reuse', () => {
 
 
 describe('Waipu detail prefilter cache awareness', () => {
+  it('retains the broad-prefilter fail-closed default without any detail calls',async()=>{
+    vi.stubEnv('WAIPU_MAX_CANDIDATE_PROGRAMS','1')
+    try{
+      const fixture=buildFixture({programs:[gridProgram({id:'a'}),gridProgram({id:'b'})],cachedProgramIds:new Set()})
+      await expect(buildWaipuLiveCatalog(fixture)).rejects.toMatchObject({code:'WAIPU_CANDIDATE_PREFILTER_TOO_BROAD'})
+      expect(fixture.loadProgramDetail).not.toHaveBeenCalled()
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('warms only missing details under the unchanged guard and never hands off a partial catalog',async()=>{
+    vi.stubEnv('WAIPU_MAX_CANDIDATE_PROGRAMS','1')
+    try{
+      const cached=new Set(['a']),calls=[]
+      const fixture=buildFixture({programs:['a','b','c'].map(id=>gridProgram({id})),cachedProgramIds:cached,
+        recoverDetailBacklog:true,loadProgramDetail:async id=>{calls.push(id);cached.add(id);return detail({id})},
+        searchTmdb:vi.fn(async()=>[])})
+      await expect(buildWaipuLiveCatalog(fixture)).rejects.toMatchObject({code:'WAIPU_DETAIL_RECOVERY_INCOMPLETE',
+        detailRecovery:{missingBefore:2,processed:2,publicationAuthorized:false}})
+      expect(calls.sort()).toEqual(['b','c'])
+      expect(fixture.searchTmdb).not.toHaveBeenCalled()
+      const result=await buildWaipuLiveCatalog(fixture)
+      expect(result.index.status).toBe('complete')
+    }finally{vi.unstubAllEnvs()}
+  })
+  it('keeps already warmed details when the original request budget interrupts recovery',async()=>{
+    vi.stubEnv('WAIPU_MAX_CANDIDATE_PROGRAMS','1')
+    try{
+      const cached=new Set(), fixture=buildFixture({programs:['a','b','c'].map(id=>gridProgram({id})),cachedProgramIds:cached,recoverDetailBacklog:true,
+        loadProgramDetail:async id=>{if(cached.size===1)throw Object.assign(Error('budget'),{code:'REQUEST_BUDGET_EXHAUSTED'});cached.add(id);return detail({id})}})
+      await expect(buildWaipuLiveCatalog(fixture)).rejects.toMatchObject({code:'REQUEST_BUDGET_EXHAUSTED',detailRecovery:{processed:1,missingBefore:3,publicationAuthorized:false}})
+      expect(cached.size).toBe(1)
+    }finally{vi.unstubAllEnvs()}
+  })
+
   it('counts only uncached detail programs in the prefilter guard', async () => {
     const knownMovie = gridProgram({ id: 'cached-program', title: 'The Man from Toronto', genre: 'Filme' })
     const loadProgramDetail = vi.fn(async () => detail({ id: 'cached-program' }))
