@@ -18,6 +18,7 @@ on:
           - epg-test
           - waipu-recovery
           - joyn-recovery
+          - waipu-detail-recovery
       waipu_epg_days:
         description: "Waipu EPG-Horizont (3/7 nur epg-test)"
         type: choice
@@ -305,12 +306,96 @@ jobs:
           test "$SYNC_OUTCOME" = success
           echo 'Matching stage completed; publication and final validation still required.'
 
+  waipu-detail-recovery:
+    name: Continue Waipu missing program details only (no matching or publication)
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.run_mode == 'waipu-detail-recovery' }}
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+      DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Validate full recovery configuration
+        env:
+          EPG_RUN_MODE: waipu-detail-recovery
+          EPG_WAIPU_DAYS: ${{ inputs.waipu_epg_days }}
+          EPG_JOYN_DAYS: ${{ inputs.joyn_epg_days }}
+          EPG_XMLTV_DAYS: ${{ inputs.xmltv_epg_days }}
+        run: |
+          node scripts/epg-horizon-config.mjs
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test -n "$DATA_CHECKPOINT_BUCKET"
+      - run: npm ci
+      - name: Restore validated published TMDB inputs locally (read-only)
+        run: npm run tmdb:restore
+      - name: Authenticate for existing private checkpoint only
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Restore verified Waipu checkpoint
+        id: restore
+        run: node scripts/durable-data-checkpoint.mjs restore waipu
+      - name: Require existing verified grid and detail health
+        env:
+          RESTORE_STATE: ${{ steps.restore.outputs.restore_state }}
+        run: |
+          test "$RESTORE_STATE" = restored
+          test -f artifacts/waipu-sync/status.json
+          test -f artifacts/waipu-live/detail-status.json
+      - name: Warm bounded missing program details only
+        id: sync
+        continue-on-error: true
+        env:
+          WAIPU_CATALOG_LIVE: '1'
+          WAIPU_DETAIL_RECOVERY_ONLY: '1'
+          WAIPU_DETAIL_REQUEST_BUDGET: '10000'
+          WAIPU_DETAIL_PACE_MS: '400'
+          WAIPU_DETAIL_JITTER_MS: '75'
+        run: npm run waipu:catalog -- --live --detail-recovery-only
+      - name: Save progress and circuit to the existing private checkpoint
+        id: save
+        if: ${{ always() && !cancelled() && steps.restore.outcome == 'success' && steps.restore.outputs.restore_state == 'restored' && steps.sync.outcome != 'skipped' && steps.sync.outcome != '' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_GENERATION: ${{ steps.restore.outputs.restore_generation }}
+        run: node scripts/durable-data-checkpoint.mjs upload waipu
+      - name: Verify the exact saved checkpoint
+        id: probe
+        if: ${{ always() && !cancelled() && steps.save.outcome == 'success' }}
+        env:
+          DATA_CHECKPOINT_EXPECTED_SHA256: ${{ steps.save.outputs.uploaded_sha256 }}
+        run: |
+          test -n "$DATA_CHECKPOINT_EXPECTED_SHA256"
+          node scripts/durable-data-checkpoint.mjs probe waipu
+      - name: Confirm bounded batch and verified private progress (not a complete catalog)
+        if: ${{ always() && !cancelled() }}
+        env:
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          PROBE_OUTCOME: ${{ steps.probe.outcome }}
+        run: |
+          test "$PROBE_OUTCOME" = success
+          test "$SYNC_OUTCOME" = success
+          echo 'Detail batch completed; inspect remaining counts before any further run. No matching or publication.'
+
   night-gate:
     name: Enforce one trusted scheduled night per Berlin day
     if: >-
       ${{ github.ref == 'refs/heads/main' &&
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
-          inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery' && inputs.run_mode != 'joyn-recovery' }}
+          inputs.run_mode != 'epg-test' && inputs.run_mode != 'waipu-recovery' && inputs.run_mode != 'joyn-recovery' && inputs.run_mode != 'waipu-detail-recovery' }}
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
