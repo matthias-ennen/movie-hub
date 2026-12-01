@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       audit_run_id:
-        description: 'Successful Firebase Deploy run containing source-adapter-artifacts; blank = latest successful deploy'
+        description: 'Successful full data run containing both QA files; blank = latest eligible recent generation'
         type: string
         required: false
   # Recheck only when this review workflow or its TMDB query/safety rules change.
@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/youtube-g2-curated-tmdb-membership.yml'
+      - 'scripts/youtube-g2-curated-source-selection.mjs'
       - 'scripts/youtube-g2-curated-title-query-plan.mjs'
       - 'scripts/youtube-g2-curated-tmdb-membership.mjs'
       - 'scripts/youtube-g2-first-offer-acceptance-pack.mjs'
@@ -40,33 +41,23 @@ jobs:
       - name: Validate read-only matching, FREE precedence and identity-risk guards
         run: |
           npm ci
+          node --check scripts/youtube-g2-curated-source-selection.mjs
           node --check scripts/youtube-g2-curated-tmdb-membership.mjs
           node --check scripts/youtube-g2-curated-cast-evidence.mjs
           node --check scripts/youtube-g2-curated-title-query-plan.mjs
           node --check scripts/youtube-g2-curated-tmdb-membership-live.mjs
           node --check scripts/youtube-g2-first-offer-acceptance-pack.mjs
-          npx vitest run tests/youtube-g2-curated-tmdb-membership.test.js tests/youtube-g2-curated-cast-evidence.test.js tests/youtube-g2-curated-title-query-plan.test.js tests/youtube-g2-first-offer-acceptance-pack.test.js
-      - name: Select an existing successful Firebase source-QA generation
+          npx vitest run tests/youtube-g2-curated-source-selection.test.js tests/youtube-g2-curated-tmdb-membership.test.js tests/youtube-g2-curated-cast-evidence.test.js tests/youtube-g2-curated-title-query-plan.test.js tests/youtube-g2-first-offer-acceptance-pack.test.js
+      - name: Select a recent successful Firebase generation with both source QA steps
         id: source
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           REQUESTED_AUDIT_RUN_ID: ${{ inputs.audit_run_id }}
-        run: |
-          set -euo pipefail
-          run_id="$REQUESTED_AUDIT_RUN_ID"
-          if [ -z "$run_id" ]; then
-            run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-firebase.yml/runs?status=success&per_page=1" --jq '.workflow_runs[0].id')"
-          fi
-          if ! [[ "$run_id" =~ ^[0-9]+$ ]]; then
-            echo "Invalid or missing completed Firebase deploy run ID" >&2
-            exit 1
-          fi
-          echo "Selected completed source generation from Firebase run $run_id"
-          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+        run: node scripts/youtube-g2-curated-source-selection.mjs
       - name: Download exact current production source QA (no new YouTube discovery)
         uses: actions/download-artifact@v7
         with:
-          name: source-adapter-artifacts-${{ steps.source.outputs.run_id }}-1
+          name: ${{ steps.source.outputs.artifact_name }}
           run-id: ${{ steps.source.outputs.run_id }}
           github-token: ${{ github.token }}
           path: artifacts/youtube-g2/production-download
