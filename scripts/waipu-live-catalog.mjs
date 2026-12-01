@@ -292,6 +292,7 @@ export async function buildWaipuLiveCatalog({
   releaseChannel = 'production',
   reuseExactLocalMovieDetails = false,
   cachedProgramIds = null,
+  recoverDetailBacklog = false,
   now = Date.now,
   onProgress = null,
   onMatcherLosses = null,
@@ -351,6 +352,7 @@ export async function buildWaipuLiveCatalog({
   const cachedProgramIdSet = cachedProgramIds instanceof Set ? cachedProgramIds : null
   let detailRequiredPrograms = 0
   let uncachedDetailPrograms = 0
+  const missingDetailIds = []
   for (const [programId, programBroadcasts] of byProgram) {
     const first = programBroadcasts[0]
     const gridProgram = {
@@ -372,7 +374,10 @@ export async function buildWaipuLiveCatalog({
       && exactLocalCandidates.length === 1
     if (!canInferMovieDetail) {
       detailRequiredPrograms += 1
-      if (!cachedProgramIdSet || !cachedProgramIdSet.has(programId)) uncachedDetailPrograms += 1
+      if (!cachedProgramIdSet || !cachedProgramIdSet.has(programId)) {
+        uncachedDetailPrograms += 1
+        missingDetailIds.push(programId)
+      }
     }
   }
   metrics.detailRequiredPrograms = detailRequiredPrograms
@@ -380,6 +385,30 @@ export async function buildWaipuLiveCatalog({
 
   const maxCandidatePrograms = Number(process.env.WAIPU_MAX_CANDIDATE_PROGRAMS || DEFAULT_MAX_WAIPU_CANDIDATE_PROGRAMS)
   if (Number.isFinite(maxCandidatePrograms) && maxCandidatePrograms > 0 && uncachedDetailPrograms > maxCandidatePrograms) {
+    // Long-pause recovery: the full matcher remains blocked at the original
+    // candidate limit. An explicitly admitted live run may only warm the
+    // missing immutable detail cache, using the existing paced loader/budget.
+    if (recoverDetailBacklog === true && cachedProgramIdSet) {
+      const limit = Math.min(10000, missingDetailIds.length)
+      let processed = 0
+      try {
+        for (const programId of missingDetailIds.slice(0, limit)) {
+          const detail = await loadProgramDetail(programId)
+          if (!detail || typeof detail !== 'object') throw new Error('Waipu detail recovery received no usable cache response.')
+          processed += 1
+          if (typeof onProgress === 'function' && (processed === 1 || processed % 250 === 0 || processed === limit)) {
+            onProgress({phase:'detail-recovery', processed, total:limit, detailsLoaded:processed, matchedPrograms:0})
+          }
+        }
+      } catch (error) {
+        error.detailRecovery = {missingBefore:uncachedDetailPrograms, processed, batchLimit:limit, publicationAuthorized:false}
+        throw error
+      }
+      const error = new Error(`Waipu detail recovery paused after ${processed} cached details; ${uncachedDetailPrograms-processed} previously missing remain. Complete catalog not produced.`)
+      error.code = 'WAIPU_DETAIL_RECOVERY_INCOMPLETE'
+      error.detailRecovery = {missingBefore:uncachedDetailPrograms, processed, batchLimit:limit, publicationAuthorized:false}
+      throw error
+    }
     const error = new Error(`Waipu detail prefilter is too broad: ${uncachedDetailPrograms} uncached programs may require network detail loading (${detailRequiredPrograms} total detail programs from ${byProgram.size} candidates), limit ${maxCandidatePrograms}.`)
     error.code = 'WAIPU_CANDIDATE_PREFILTER_TOO_BROAD'
     error.metrics = metrics
@@ -1061,6 +1090,8 @@ async function main() {
         releaseChannel: testMode ? 'test' : 'production',
         reuseExactLocalMovieDetails: live,
         cachedProgramIds: new Set(programRecords.map((record) => record.key)),
+        recoverDetailBacklog: live && !testMode && !resetCircuit && isTrustedCentralNightlyEvent(process.env)
+          && process.env.WAIPU_DETAIL_RECOVERY_FIRST === '1',
         onMatcherLosses: value => writeJsonAtomic(resolve(projectRoot, 'artifacts/matcher-loss-input/waipu.json'), value),
         onProgress: ({ processed, total, detailsLoaded, matchedPrograms }) => {
           process.stdout.write(
@@ -1161,8 +1192,11 @@ async function main() {
               ? 'paused_rate_limit'
               : error?.code === 'REQUEST_BUDGET_EXHAUSTED'
                 ? 'paused_request_budget'
-                : 'failed_closed',
+                : error?.code === 'WAIPU_DETAIL_RECOVERY_INCOMPLETE'
+                  ? 'paused_detail_recovery'
+                  : 'failed_closed',
           metrics: detailLoader.metrics,
+          ...(error?.detailRecovery ? { detailRecovery: error.detailRecovery } : {}),
           failure: {
             code: typeof error?.code === 'string' ? error.code : 'UNEXPECTED_ERROR',
             status: Number.isInteger(error?.status) ? error.status : null,
