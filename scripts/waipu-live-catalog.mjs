@@ -293,6 +293,7 @@ export async function buildWaipuLiveCatalog({
   reuseExactLocalMovieDetails = false,
   cachedProgramIds = null,
   recoverDetailBacklog = false,
+  detailRecoveryOnly = false,
   now = Date.now,
   onProgress = null,
   onMatcherLosses = null,
@@ -384,11 +385,13 @@ export async function buildWaipuLiveCatalog({
   metrics.uncachedDetailPrograms = uncachedDetailPrograms
 
   const maxCandidatePrograms = Number(process.env.WAIPU_MAX_CANDIDATE_PROGRAMS || DEFAULT_MAX_WAIPU_CANDIDATE_PROGRAMS)
-  if (Number.isFinite(maxCandidatePrograms) && maxCandidatePrograms > 0 && uncachedDetailPrograms > maxCandidatePrograms) {
+  const broadPrefilter = Number.isFinite(maxCandidatePrograms) && maxCandidatePrograms > 0 && uncachedDetailPrograms > maxCandidatePrograms
+  if (detailRecoveryOnly && !cachedProgramIdSet) throw new Error('Waipu detail recovery requires an existing cache inventory.')
+  if (broadPrefilter || detailRecoveryOnly) {
     // Long-pause recovery: the full matcher remains blocked at the original
     // candidate limit. An explicitly admitted live run may only warm the
     // missing immutable detail cache, using the existing paced loader/budget.
-    if (recoverDetailBacklog === true && cachedProgramIdSet) {
+    if ((recoverDetailBacklog === true || detailRecoveryOnly === true) && cachedProgramIdSet) {
       const limit = Math.min(10000, missingDetailIds.length)
       let processed = 0
       try {
@@ -404,6 +407,7 @@ export async function buildWaipuLiveCatalog({
         error.detailRecovery = {missingBefore:uncachedDetailPrograms, processed, batchLimit:limit, publicationAuthorized:false}
         throw error
       }
+      if (detailRecoveryOnly) return {detailRecovery:{kind:'waipu-detail-recovery',status:uncachedDetailPrograms===processed?'complete':'batch-complete',missingBefore:uncachedDetailPrograms,processed,remaining:uncachedDetailPrograms-processed,batchLimit:limit,publicationAuthorized:false}}
       const error = new Error(`Waipu detail recovery paused after ${processed} cached details; ${uncachedDetailPrograms-processed} previously missing remain. Complete catalog not produced.`)
       error.code = 'WAIPU_DETAIL_RECOVERY_INCOMPLETE'
       error.detailRecovery = {missingBefore:uncachedDetailPrograms, processed, batchLimit:limit, publicationAuthorized:false}
@@ -967,6 +971,9 @@ async function main() {
   const live = process.argv.slice(2).includes('--live')
   const resetCircuit = process.argv.slice(2).includes('--reset-circuit')
   const testMode = process.env.WAIPU_TEST_MODE === '1'
+  const detailRecoveryOnly = process.argv.slice(2).includes('--detail-recovery-only')
+  if (detailRecoveryOnly && (!live || testMode || resetCircuit || !isTrustedCentralNightlyEvent(process.env)
+      || process.env.WAIPU_DETAIL_RECOVERY_ONLY !== '1')) throw new Error('WAIPU_DETAIL_RECOVERY_NOT_AUTHORIZED')
   if (live && process.env.WAIPU_CATALOG_LIVE !== '1') {
     const error = new Error('Live program-detail loading requires WAIPU_CATALOG_LIVE=1 and --live.')
     error.code = 'LIVE_CONFIRMATION_REQUIRED'
@@ -976,6 +983,18 @@ async function main() {
   const output = resolve(process.env.WAIPU_LIVE_OUTPUT || resolve(projectRoot, 'artifacts/waipu-live/current'))
   const syncStatus = await readJson(resolve(process.env.WAIPU_SYNC_STATUS || resolve(projectRoot, 'artifacts/waipu-sync/status.json')))
   if (syncStatus?.status !== 'complete') throw new Error('A complete Waipu sync status is required.')
+  if (detailRecoveryOnly) {
+    const checkpoint = await readJson(resolve(projectRoot,'artifacts/waipu-sync/checkpoint.json'))
+    const detailStatus = await readJson(resolve(projectRoot,'artifacts/waipu-live/detail-status.json'))
+    const today = new Date(); today.setUTCHours(0,0,0,0)
+    const end = new Date(today.getTime()+14*86400000).toISOString()
+    const clear = circuit => circuit?.automaticRunsDisabled===false && (circuit.blockedUntil===null || (typeof circuit.blockedUntil==='string' && Number.isFinite(Date.parse(circuit.blockedUntil)) && Date.parse(circuit.blockedUntil)<=Date.now()))
+    if(syncStatus.kind!=='waipu-sync-status'||syncStatus.schemaVersion!==1||syncStatus.stage!==228||syncStatus.stations?.length!==228
+      ||syncStatus.horizon?.start!==today.toISOString()||syncStatus.horizon?.endExclusive!==end
+      ||checkpoint?.kind!=='waipu-sync-checkpoint'||checkpoint.schemaVersion!==1||!clear(checkpoint.circuit)
+      ||detailStatus?.kind!=='waipu-program-detail-status'||detailStatus.schemaVersion!==1||!clear(detailStatus.circuit))
+      throw new Error('WAIPU_DETAIL_RECOVERY_REQUIRES_CURRENT_GRID_AND_KNOWN_CLEAR_CIRCUITS')
+  }
   const movieHubCatalogPath = resolve(process.env.MOVIE_HUB_CATALOG_PATH || resolve(projectRoot, 'public/catalog.json'))
   const movieHubSearchIndexPath = resolve(process.env.MOVIE_HUB_SEARCH_INDEX_PATH || resolve(projectRoot, 'public/search-index.json'))
   const [gridRecords, stationRecords, programRecords, catalog, searchIndex, previousWaipuTitles] = await Promise.all([
@@ -992,16 +1011,16 @@ async function main() {
   const stations = stationDirectory.filter(({ id }) => selected.has(id))
   const decisionsPath = resolve(process.env.WAIPU_MATCH_CACHE || resolve(projectRoot, 'artifacts/waipu-live/match-decisions.json'))
   // Waipu reads previous-run responses only in explicit persistent mode.
-  const sharedTmdbPersistent = live && process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_PERSISTENT_OPT_IN
-  const sharedTmdbReuse = live && process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_REUSE_OPT_IN
-  const sharedTmdbCapture = live &&
+  const sharedTmdbPersistent = live && !detailRecoveryOnly && process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_PERSISTENT_OPT_IN
+  const sharedTmdbReuse = live && !detailRecoveryOnly && process.env.MOVIEHUB_SHARED_TMDB_REUSE === SHARED_TMDB_REUSE_OPT_IN
+  const sharedTmdbCapture = live && !detailRecoveryOnly &&
     (sharedTmdbPersistent || sharedTmdbReuse || process.env.MOVIEHUB_SHARED_TMDB_CAPTURE === SHARED_TMDB_CAPTURE_OPT_IN)
     ? await openOptionalSharedTmdbCapture({
       sourceId: 'waipu', enabled: true, projectRoot, reuse: sharedTmdbPersistent,
       persistent: sharedTmdbPersistent, runStartedAt: Number(process.env.MOVIEHUB_SHARED_TMDB_RUN_STARTED_AT),
     })
     : null
-  const tmdbSearchClient = process.env.TMDB_API_READ_TOKEN
+  const tmdbSearchClient = !detailRecoveryOnly && process.env.TMDB_API_READ_TOKEN
     ? new WaipuTmdbSearchClient({
       token: process.env.TMDB_API_READ_TOKEN,
       language: process.env.TMDB_LANGUAGE || 'de-DE',
@@ -1010,7 +1029,7 @@ async function main() {
       responseCache: sharedTmdbCapture?.responseCache ?? null,
     })
     : null
-  const tmdbMetadataClient = process.env.TMDB_API_READ_TOKEN
+  const tmdbMetadataClient = !detailRecoveryOnly && process.env.TMDB_API_READ_TOKEN
     ? new WaipuTmdbMetadataClient({
       token: process.env.TMDB_API_READ_TOKEN,
       language: process.env.TMDB_LANGUAGE || 'de-DE',
@@ -1051,7 +1070,7 @@ async function main() {
     try {
       const candidates = localTmdbCandidates({ catalog, searchIndex })
       let seriesConflictPlan = null
-      if (live && !testMode && isTrustedCentralNightlyEvent(process.env)) {
+      if (live && !detailRecoveryOnly && !testMode && isTrustedCentralNightlyEvent(process.env)) {
         try {
           const [previousIndex, previousJoyn] = await Promise.all([
             readJson(resolve(output, 'index.json')),
@@ -1090,6 +1109,7 @@ async function main() {
         releaseChannel: testMode ? 'test' : 'production',
         reuseExactLocalMovieDetails: live,
         cachedProgramIds: new Set(programRecords.map((record) => record.key)),
+        detailRecoveryOnly,
         recoverDetailBacklog: live && !testMode && !resetCircuit && isTrustedCentralNightlyEvent(process.env)
           && process.env.WAIPU_DETAIL_RECOVERY_FIRST === '1',
         onMatcherLosses: value => writeJsonAtomic(resolve(projectRoot, 'artifacts/matcher-loss-input/waipu.json'), value),
@@ -1101,6 +1121,13 @@ async function main() {
           )
         },
       })
+      if (detailRecoveryOnly) {
+        const report = liveCatalog.detailRecovery
+        if (!report || report.publicationAuthorized !== false) throw new Error('WAIPU_DETAIL_RECOVERY_RESULT_INVALID')
+        await writeJsonAtomic(detailStatusPath,{schemaVersion:1,kind:'waipu-program-detail-status',generatedAt:new Date().toISOString(),status:'detail-recovery-only',metrics:detailLoader.metrics,detailRecovery:report,circuit:{automaticRunsDisabled:false,reason:null,blockedUntil:null}})
+        console.log(JSON.stringify({...report,requestsStarted:detailLoader.metrics.requestsStarted}))
+        return
+      }
       const changedTitleKeys = tmdbChangedTitleTimes(await readTmdbChangeSet())
       const metadata = await enrichWaipuTitleMetadata(liveCatalog.titles.entries, {
         catalogTitles: catalog.titles,
