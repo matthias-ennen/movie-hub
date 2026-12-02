@@ -1165,7 +1165,13 @@ async function main() {
       } finally {
         if (metadataRecoveryEnabled) {
           await writeJsonAtomic(metadataRecoveryPath, {kind:'waipu-metadata-recovery',version:1,entries:[...recoveryEntries.values()],unresolvedNotFound:metadataNotFound})
-          console.log(JSON.stringify({kind:'waipu-metadata-recovery-counts',validatedCached:recoveryEntries.size,unresolvedNotFound:metadataNotFound.length,publicationAuthorized:false}))
+          // GitHub logs remain counts-only; resource identities stay in the private checkpoint.
+          const unresolvedByResource = {movie:0,tv:0,collection:0,unknown:0}
+          for (const item of metadataNotFound) {
+            const scope = Object.hasOwn(unresolvedByResource,item.resource) ? item.resource : 'unknown'
+            unresolvedByResource[scope] += 1
+          }
+          console.log(JSON.stringify({kind:'waipu-metadata-recovery-counts',validatedCached:recoveryEntries.size,unresolvedNotFound:metadataNotFound.length,unresolvedByResource,publicationAuthorized:false}))
         }
       }
       liveCatalog.titles = titleArtifact(metadata.entries)
