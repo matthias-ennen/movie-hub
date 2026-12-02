@@ -112,8 +112,10 @@ export class WaipuTmdbMetadataClient {
       return this.request(path, searchParams, attempt + 1)
     }
     if (!response.ok) {
-      const body = typeof response.text === 'function' ? await response.text() : ''
-      const error = new Error(`TMDB metadata request failed with HTTP ${response.status}: ${body.slice(0, 300)}`)
+      const resource = /^\/(movie|tv|collection)\/(\d+)$/.exec(path)
+      const error = new Error(`TMDB metadata request failed with HTTP ${response.status} (${resource?.[1] || 'unknown'} resource)`)
+      error.metadataResource = resource?.[1] || 'unknown'
+      error.metadataResourceId = resource ? Number(resource[2]) : null
       error.code = response.status === 404 ? 'TMDB_METADATA_NOT_FOUND' : 'TMDB_METADATA_REQUEST_FAILED'
       error.status = response.status
       throw error
@@ -170,6 +172,8 @@ export async function enrichLiveTitleMetadata(entries, {
   now = new Date(),
   onProgress = null,
   changedTitleKeys = new Set(),
+  onValidatedFetchedMetadata = null,
+  onUnresolvedNotFound = null,
 } = {}) {
   const timestamp = now instanceof Date ? now : new Date(now)
   const generatedAt = Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : new Date().toISOString()
@@ -199,8 +203,10 @@ export async function enrichLiveTitleMetadata(entries, {
     complete: 0,
   }
 
+  let unresolvedNotFound = 0
   const enriched = await mapWithConcurrency(Array.isArray(entries) ? entries : [], Math.max(1, Number(concurrency) || 1), async (entry) => {
     const key = canonicalTitleKey(entry)
+    let fetchedMetadata = false
     let metadata = catalogByKey.get(key)
     if (metadata) metrics.fromCatalog += 1
     if (!metadata) {
@@ -216,10 +222,16 @@ export async function enrichLiveTitleMetadata(entries, {
       try {
         metadata = await loadTitleMetadata(entry, generatedAt)
         metrics.fetched += 1
+        fetchedMetadata = true
       } catch (error) {
         if (error?.code !== 'TMDB_METADATA_NOT_FOUND') throw error
         metadata = allCachedByKey.get(key)
-        if (!metadata) throw error
+        if (!metadata) {
+          if (typeof onUnresolvedNotFound !== 'function' || error.status !== 404) throw error
+          await onUnresolvedNotFound({ key, resource: ['movie','tv','collection'].includes(error.metadataResource) ? error.metadataResource : 'unknown', resourceId: Number.isSafeInteger(error.metadataResourceId) && error.metadataResourceId > 0 ? error.metadataResourceId : null, status: 404 })
+          unresolvedNotFound += 1
+          return null
+        }
         metrics.notFoundFallback += 1
       }
     }
@@ -229,6 +241,10 @@ export async function enrichLiveTitleMetadata(entries, {
       error.code = 'LIVE_TITLE_METADATA_INCOMPLETE'
       throw error
     }
+    if (fetchedMetadata && typeof onValidatedFetchedMetadata === 'function') {
+      if (canonicalTitleKey(metadata) !== key || !completeMetadata(metadata)) throw new Error('Waipu fetched metadata identity or contract invalid.')
+      await onValidatedFetchedMetadata(metadata)
+    }
     metrics.complete += 1
     if (typeof onProgress === 'function' && (metrics.complete === 1 || metrics.complete % 100 === 0 || metrics.complete === entries.length)) {
       onProgress({ processed: metrics.complete, total: entries.length, ...metrics })
@@ -236,6 +252,12 @@ export async function enrichLiveTitleMetadata(entries, {
     return result
   })
 
+  if (unresolvedNotFound) {
+    const error = new Error(`Waipu metadata recovery has ${unresolvedNotFound} unresolved HTTP 404 responses; complete publication remains blocked.`)
+    error.code = 'WAIPU_METADATA_UNRESOLVED_404'
+    error.unresolvedNotFound = unresolvedNotFound
+    throw error
+  }
   return { entries: enriched, metrics, generatedAt }
 }
 
@@ -257,3 +279,25 @@ export function requireCompleteWaipuTitleMetadata(entries, options = {}) {
 }
 
 export const LiveTmdbMetadataClient = WaipuTmdbMetadataClient
+
+// Private recovery cache: only complete canonical title metadata, never airings or
+// failed responses. The normal TTL/change-key validation still runs on reuse.
+export function readWaipuMetadataRecovery(value, now=Date.now()) {
+  if(value===null)return new Map()
+  if(value?.kind!=='waipu-metadata-recovery'||value.version!==1||!Array.isArray(value.entries))throw new Error('WAIPU_METADATA_RECOVERY_CACHE_INVALID')
+  const result=new Map()
+  for(const entry of value.entries){
+    const key=canonicalTitleKey(entry),stamp=Date.parse(entry?.metadataUpdatedAt)
+    if(!key||result.has(key)||!completeMetadata(entry)||!Number.isFinite(stamp)||stamp>now||entry.airings!==undefined||entry.nextAiring!==undefined||entry.airingCount!==undefined)throw new Error('WAIPU_METADATA_RECOVERY_CACHE_INVALID')
+    result.set(key,entry)
+  }
+  return result
+}
+export function mergeWaipuMetadataRecovery(previous,recovery){
+  const byKey=new Map((Array.isArray(previous)?previous:[]).filter(entry=>completeMetadata(entry)).map(entry=>[canonicalTitleKey(entry),entry]))
+  for(const [key,entry] of recovery){
+    const current=Date.parse(byKey.get(key)?.metadataUpdatedAt)
+    if(!Number.isFinite(current)||Date.parse(entry.metadataUpdatedAt)>current)byKey.set(key,entry)
+  }
+  return [...byKey.values()]
+}
