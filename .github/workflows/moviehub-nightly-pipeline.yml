@@ -5,6 +5,7 @@ on:
   # AP 00: one manual full reference run requested on 2026-11-30; schedule remains paused.
   # AP 00: 2026-12-01 one full reference requested after verified Waipu/Joyn recovery.
   # AP 00: 2026-12-02 one full reference requested after four verified Waipu detail batches.
+  # AP 00: one full reference after validated metadata recovery integration (#938).
   workflow_dispatch:
     inputs:
       run_mode:
