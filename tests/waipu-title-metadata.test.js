@@ -4,6 +4,8 @@ import {
   enrichLiveTitleMetadata,
   enrichWaipuTitleMetadata,
   requireCompleteWaipuTitleMetadata,
+  readWaipuMetadataRecovery,
+  mergeWaipuMetadataRecovery,
 } from '../scripts/waipu-title-metadata.mjs'
 
 function airingEntry(overrides = {}) {
@@ -188,6 +190,38 @@ describe('Waipu title metadata enrichment', () => {
     await expect(enrichWaipuTitleMetadata([airingEntry()], {
       loadTitleMetadata: async () => { throw notFound },
     })).rejects.toMatchObject({ code: 'TMDB_METADATA_NOT_FOUND' })
+  })
+
+  it('records only unresolved 404s and validates the remaining metadata without returning a partial catalog',async()=>{
+    const missing=[],saved=[]
+    const loadTitleMetadata=vi.fn(async entry=>{
+      if(entry.tmdbId===2)throw Object.assign(Error('missing'),{code:'TMDB_METADATA_NOT_FOUND',status:404,metadataResource:'collection',metadataResourceId:42})
+      return completeMetadata({tmdbId:entry.tmdbId})
+    })
+    await expect(enrichWaipuTitleMetadata([1,2,3].map(tmdbId=>airingEntry({tmdbId})),{loadTitleMetadata,concurrency:1,onValidatedFetchedMetadata:entry=>saved.push(entry),onUnresolvedNotFound:item=>missing.push(item)})).rejects.toMatchObject({code:'WAIPU_METADATA_UNRESOLVED_404',unresolvedNotFound:1})
+    expect(saved.map(entry=>entry.tmdbId)).toEqual([1,3])
+    expect(missing).toEqual([{key:'movie:2',resource:'collection',resourceId:42,status:404}])
+    const cache=readWaipuMetadataRecovery({kind:'waipu-metadata-recovery',version:1,entries:saved},Date.parse('2026-09-20T00:00:00Z'))
+    loadTitleMetadata.mockClear()
+    await enrichWaipuTitleMetadata([1,3].map(tmdbId=>airingEntry({tmdbId})),{cachedTitles:mergeWaipuMetadataRecovery([],cache),loadTitleMetadata,now:new Date('2026-09-20T00:00:00Z')})
+    expect(loadTitleMetadata).not.toHaveBeenCalled()
+  })
+  it('never classifies a collection 404 as a verified missing title',async()=>{
+    const client=new WaipuTmdbMetadataClient({token:'test-token',fetchImpl:async()=>({ok:false,status:404,headers:new Headers()})})
+    await expect(client.request('/collection/42')).rejects.toMatchObject({code:'TMDB_METADATA_NOT_FOUND',metadataResource:'collection',metadataResourceId:42,status:404})
+    await expect(client.request('/tv/99')).rejects.toMatchObject({code:'TMDB_METADATA_NOT_FOUND',metadataResource:'tv',metadataResourceId:99,status:404})
+  })
+  it('rejects invalid recovery entries and prefers newer validated metadata',()=>{
+    const value={kind:'waipu-metadata-recovery',version:1,entries:[completeMetadata()]}
+    const now=Date.parse('2026-09-20T00:00:00Z')
+    const cache=readWaipuMetadataRecovery(value,now)
+    expect(mergeWaipuMetadataRecovery([completeMetadata({metadataUpdatedAt:'2026-09-19T00:00:00Z'})],cache)[0].metadataUpdatedAt).toBe('2026-09-19T18:00:00.000Z')
+    for(const entry of [completeMetadata({metadataUpdatedAt:'2026-09-21T00:00:00Z'}),completeMetadata({metadataComplete:false}),completeMetadata({airings:[]})])expect(()=>readWaipuMetadataRecovery({...value,entries:[entry]},now)).toThrow('WAIPU_METADATA_RECOVERY_CACHE_INVALID')
+  })
+  it('does not continue on a different HTTP failure even with recovery callbacks',async()=>{
+    const record=vi.fn(),save=vi.fn()
+    await expect(enrichWaipuTitleMetadata([airingEntry()],{onUnresolvedNotFound:record,onValidatedFetchedMetadata:save,loadTitleMetadata:async()=>{throw Object.assign(Error('forbidden'),{code:'TMDB_METADATA_REQUEST_FAILED',status:403})}})).rejects.toThrow('forbidden')
+    expect(record).not.toHaveBeenCalled();expect(save).not.toHaveBeenCalled()
   })
 
   it('loads German certification together with the TMDB details', async () => {
