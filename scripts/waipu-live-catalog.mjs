@@ -27,6 +27,8 @@ import {
   WaipuTmdbMetadataClient,
   enrichWaipuTitleMetadata,
   requireCompleteWaipuTitleMetadata,
+  readWaipuMetadataRecovery,
+  mergeWaipuMetadataRecovery,
 } from './waipu-title-metadata.mjs'
 import { readTmdbChangeSet, tmdbChangedTitleTimes } from './tmdb-change-queue.mjs'
 import { createWaipuSeriesConflictPlan } from './waipu-series-conflict-plan.mjs'
@@ -1129,9 +1131,24 @@ async function main() {
         return
       }
       const changedTitleKeys = tmdbChangedTitleTimes(await readTmdbChangeSet())
-      const metadata = await enrichWaipuTitleMetadata(liveCatalog.titles.entries, {
+      // Keep newly validated canonical metadata in the private Waipu checkpoint,
+      // including when a later title fails. Do not relax publication completeness.
+      const metadataRecoveryPath = resolve(projectRoot, 'artifacts/waipu-sync/metadata-recovery.json')
+      const metadataRecoveryEnabled = live && !testMode
+      const recoveryEntries = metadataRecoveryEnabled ? readWaipuMetadataRecovery(await readJson(metadataRecoveryPath)) : new Map()
+      const metadataNotFound = []
+      const wantedKeys = new Set(liveCatalog.titles.entries.map(entry => canonicalTitleKey(entry.type, entry.tmdbId)))
+      for (const key of recoveryEntries.keys()) if (!wantedKeys.has(key)) recoveryEntries.delete(key)
+      let metadata
+      try {
+      metadata = await enrichWaipuTitleMetadata(liveCatalog.titles.entries, {
         catalogTitles: catalog.titles,
-        cachedTitles: previousWaipuTitles.entries,
+        cachedTitles: mergeWaipuMetadataRecovery(previousWaipuTitles.entries, recoveryEntries),
+        onValidatedFetchedMetadata: metadataRecoveryEnabled ? entry => {
+          const { airings: _airings, nextAiring: _next, airingCount: _count, ...canonical } = entry
+          recoveryEntries.set(canonicalTitleKey(entry.type, entry.tmdbId), canonical)
+        } : null,
+        onUnresolvedNotFound: metadataRecoveryEnabled ? item => { metadataNotFound.push(item) } : null,
         loadTitleMetadata: tmdbMetadataClient
           ? (entry, updatedAt) => tmdbMetadataClient.loadTitle(entry, updatedAt)
           : null,
@@ -1145,6 +1162,18 @@ async function main() {
           )
         },
       })
+      } finally {
+        if (metadataRecoveryEnabled) {
+          await writeJsonAtomic(metadataRecoveryPath, {kind:'waipu-metadata-recovery',version:1,entries:[...recoveryEntries.values()],unresolvedNotFound:metadataNotFound})
+          // GitHub logs remain counts-only; resource identities stay in the private checkpoint.
+          const unresolvedByResource = {movie:0,tv:0,collection:0,unknown:0}
+          for (const item of metadataNotFound) {
+            const scope = Object.hasOwn(unresolvedByResource,item.resource) ? item.resource : 'unknown'
+            unresolvedByResource[scope] += 1
+          }
+          console.log(JSON.stringify({kind:'waipu-metadata-recovery-counts',validatedCached:recoveryEntries.size,unresolvedNotFound:metadataNotFound.length,unresolvedByResource,publicationAuthorized:false}))
+        }
+      }
       liveCatalog.titles = titleArtifact(metadata.entries)
       liveCatalog.days = attachTvDayTitleMetadata(liveCatalog.days, metadata.entries)
       liveCatalog.index.metadata = {
