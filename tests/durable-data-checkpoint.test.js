@@ -29,6 +29,11 @@ function fakeBucket() {
   let sequence = 0
   return {
     objects,
+    async getFiles({ prefix, maxResults, autoPaginate }) {
+      if (autoPaginate !== false || maxResults !== 1) throw new Error('Unbounded list')
+      const files = [...objects.keys()].filter(name => name.startsWith(prefix)).map(name => ({name}))
+      return [files.slice(0, maxResults), files.length > maxResults ? {prefix} : null]
+    },
     async upload(path, { destination }) {
       objects.set(destination, await readFile(path))
       generations.set(destination, String(++sequence))
@@ -182,6 +187,33 @@ describe('durable checkpoint', () => {
     await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: {} })
     expect(await downloadCheckpoint({ root, group: 'tmdb', bucket })).toBeNull()
     expect(JSON.parse(await readFile(join(root, 'artifacts/tmdb-data/state.json')))).toHaveProperty('kind', 'tmdb-change-state')
+  })
+
+  it.each([403,404,429,503])('does not classify a pointer 404 as cold start when listing fails with %i', async code => {
+    const root=await workspace(), bucket=fakeBucket()
+    const original={kind:'tmdb-change-state',version:1,pending:{movie:[42]}}
+    await put(root,'artifacts/tmdb-data/state.json',original)
+    bucket.getFiles=async()=>{throw Object.assign(new Error('bucket unavailable'),{code})}
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket})).rejects.toMatchObject({code})
+    expect(JSON.parse(await readFile(join(root,'artifacts/tmdb-data/state.json')))).toEqual(original)
+    expect(bucket.objects.size).toBe(0)
+  })
+  it('distinguishes confirmed empty group from missing pointer with retained history',async()=>{
+    const root=await workspace(),bucket=fakeBucket()
+    bucket.objects.set('data-checkpoints/v1/joyn/old.tar.gz',Buffer.from('other group'))
+    expect(await downloadCheckpoint({root,group:'tmdb',bucket})).toBeNull()
+    bucket.objects.set('data-checkpoints/v1/tmdb/old.tar.gz',Buffer.from('retained history'))
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket})).rejects.toThrow('group history')
+    bucket.objects.delete('data-checkpoints/v1/tmdb/old.tar.gz')
+    bucket.getFiles=async()=>[[],{prefix:'data-checkpoints/v1/tmdb/'}]
+    await expect(downloadCheckpoint({root,group:'tmdb',bucket})).rejects.toThrow('listing uncertainty')
+  })
+  it('does not require a bucket listing for a valid existing checkpoint',async()=>{
+    const root=await workspace(),bucket=fakeBucket()
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[]}})
+    const saved=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:'0'})
+    bucket.getFiles=async()=>{throw Error('listing should not run')}
+    expect((await downloadCheckpoint({root,group:'tmdb',bucket})).sha256).toBe(saved.sha256)
   })
 
   it('cannot overwrite newer progress using a stale observed generation', async () => {
