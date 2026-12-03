@@ -8,6 +8,7 @@ on:
         type: string
         required: false
   # Recheck only when this review workflow or its TMDB query/safety rules change.
+  # AP 00: verify source selection against the restored successful full generation (2026-12-03).
   push:
     branches: [main]
     paths:
