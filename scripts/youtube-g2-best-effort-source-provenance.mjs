@@ -9,6 +9,15 @@ import {dirname} from 'node:path'
 import {pathToFileURL} from 'node:url'
 
 export const REVIEW_WORKFLOW='.github/workflows/youtube-g2-global-known-no-search.yml'
+export const CENTRAL_WORKFLOW='.github/workflows/moviehub-nightly-pipeline.yml'
+const CENTRAL_KNOWN_JOB='Trusted known YouTube videos.list recheck (no searches) / Current DE TMDB / YouTube videos.list for global known movie IDs only'
+const REQUIRED_KNOWN_STEPS=[
+  'Assert daily job is explicitly limited to known IDs and zero new searches',
+  'Read authenticated existing checkpoint (never mutate)',
+  'Recheck stable trusted baseline of up to 250 shared-film candidates (zero searches)',
+  'Derive protected best-effort watch shortcuts from completed QA (zero API calls)',
+  'Upload protected baseline review only – no publicly exposed direct routes',
+]
 export const SOURCE_METADATA='artifacts/youtube-g2/best-effort-promotion-source.json'
 const MAX_SOURCE_AGE_MS=6*86400000
 const sha=x=>/^[a-f0-9]{40}$/i.test(String(x||''))
@@ -18,7 +27,8 @@ const artifactName=id=>'youtube-g2-global-known-no-search-'+id
 export function validMainReviewRun(run,{repository,now=new Date().toISOString()}={}){
   const age=Date.parse(now)-Date.parse(run?.updated_at)
   return Number.isSafeInteger(run?.id)&&run.id>0
-    &&run.path===REVIEW_WORKFLOW
+    &&(run.path===REVIEW_WORKFLOW||(run.path===CENTRAL_WORKFLOW
+      &&['schedule','workflow_dispatch'].includes(run.event)&&run.run_attempt===1))
     &&run.head_branch==='main'&&run.head_repository?.full_name===repository
     &&run.status==='completed'&&run.conclusion==='success'
     &&['push','schedule','workflow_dispatch'].includes(run.event)
@@ -41,27 +51,52 @@ export function validProtectedArtifact(a,run,{now=new Date().toISOString()}={}){
     &&Date.parse(a.created_at)<=Date.parse(run.updated_at)+60000
 }
 
+// Central artifacts use a run-ID-only name. Admit only attempt one and
+// the exact successful reusable Known job, with artifact creation bounded
+// by that job. Never mistake a recovery-only or trigger run for a review.
+export function verifiedCentralKnownJob(jobs,run){
+  if(run.path!==CENTRAL_WORKFLOW||run.run_attempt!==1||!Array.isArray(jobs))return null
+  const matches=jobs.filter(j=>j?.name===CENTRAL_KNOWN_JOB)
+  if(matches.length!==1)return null
+  const job=matches[0]
+  if(job.status!=='completed'||job.conclusion!=='success'||job.run_id!==run.id||job.run_attempt!==run.run_attempt
+    ||!date(job.started_at)||!date(job.completed_at)
+    ||Date.parse(job.started_at)<Date.parse(run.created_at)-60000
+    ||Date.parse(job.completed_at)>Date.parse(run.updated_at)+60000
+    ||Date.parse(job.started_at)>Date.parse(job.completed_at)
+    ||!Array.isArray(job.steps)||!REQUIRED_KNOWN_STEPS.every(name=>job.steps.filter(s=>s.name===name&&s.status==='completed'&&s.conclusion==='success').length===1))return null
+  return job
+}
+
 export async function selectBestEffortSource({
   runs,repository,deploySha,now=new Date().toISOString(),
-  listArtifacts,compareCommits,
+  listArtifacts,compareCommits,listAttemptJobs,
 }={}){
   if(!sha(deploySha)||!repository||!date(now)
     ||!Array.isArray(runs)||typeof listArtifacts!=='function'
     ||typeof compareCommits!=='function')
     throw Error('YOUTUBE_BEST_EFFORT_SOURCE_INPUT_INVALID')
-  for(const run of runs.slice(0,20)){
+  for(const run of [...runs].sort((a,b)=>(Date.parse(b?.updated_at)||0)-(Date.parse(a?.updated_at)||0)).slice(0,40)){
     if(!validMainReviewRun(run,{repository,now}))continue
     try{
       // Verify ancestry; do NOT accept unrelated/fork workflow commits.
       const compare=await compareCommits(run.head_sha,deploySha)
       if(!['ahead','identical'].includes(compare?.status))continue
+      let knownJob=null
+      if(run.path===CENTRAL_WORKFLOW){
+        if(typeof listAttemptJobs!=='function')continue
+        knownJob=verifiedCentralKnownJob(await listAttemptJobs(run.id,run.run_attempt),run)
+        if(!knownJob)continue
+      }
       const artifacts=await listArtifacts(run.id)
       if(!Array.isArray(artifacts))continue
-      const matches=artifacts.filter(a=>validProtectedArtifact(a,run,{now}))
+      const matches=artifacts.filter(a=>validProtectedArtifact(a,run,{now})&&(!knownJob||(
+        Date.parse(a.created_at)>=Date.parse(knownJob.started_at)-60000&&
+        Date.parse(a.created_at)<=Date.parse(knownJob.completed_at)+60000)))
       if(matches.length!==1)continue
       return {
         repository,sourceRunId:run.id,sourceSha:run.head_sha,
-        sourceStartedAt:run.created_at,sourceCompletedAt:run.updated_at,
+        sourceStartedAt:knownJob?.started_at||run.created_at,sourceCompletedAt:knownJob?.completed_at||run.updated_at,
         artifactId:matches[0].id,artifactName:matches[0].name,
         selectedAt:now,provenanceVerified:true,
       }
@@ -96,10 +131,19 @@ export async function selectSourceFromGithub({
     ||!sha(deploySha)||!token||!date(now))
     throw Error('YOUTUBE_SOURCE_ACTIONS_IDENTITY_REQUIRED')
   const root='/repos/'+repository
-  const query='/actions/workflows/youtube-g2-global-known-no-search.yml/runs?branch=main&status=success&per_page=20'
-  const response=await githubJson(root+query,token,api)
+  const query='/actions/workflows/'
+  const suffix='/runs?branch=main&status=success&per_page=20'
+  const responses=await Promise.all([
+    githubJson(root+query+'youtube-g2-global-known-no-search.yml'+suffix,token,api),
+    githubJson(root+query+'moviehub-nightly-pipeline.yml'+suffix,token,api),
+  ])
+  if(responses.some(r=>!Array.isArray(r.workflow_runs)))throw Error('YOUTUBE_SOURCE_GITHUB_RUNS_INVALID')
   return selectBestEffortSource({
-    runs:response.workflow_runs,repository,deploySha,now,
+    runs:responses.flatMap(r=>r.workflow_runs),repository,deploySha,now,
+    listAttemptJobs:async(id,attempt)=>{
+      const j=await githubJson(root+'/actions/runs/'+id+'/attempts/'+attempt+'/jobs?per_page=100',token,api)
+      return j.jobs
+    },
     compareCommits:async(source,target)=>githubJson(
       root+'/compare/'+source+'...'+target,token,api),
     listArtifacts:async(id)=>{
