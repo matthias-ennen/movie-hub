@@ -71,6 +71,33 @@ describe('trusted Github source run selection, not private QA publication',()=>{
     expect(compare).toHaveBeenCalledWith(sourceSha,deploySha)
     expect(find).toHaveBeenCalledWith(7001)
   })
+  it('accepts a central full run only with exact successful known-video job and artifact timing',async()=>{
+    const central={...run(),path:'.github/workflows/moviehub-nightly-pipeline.yml',event:'workflow_dispatch'}
+    const job={name:'Trusted known YouTube videos.list recheck (no searches) / Current DE TMDB / YouTube videos.list for global known movie IDs only',
+      run_id:central.id,run_attempt:1,status:'completed',conclusion:'success',started_at:'2026-10-25T12:56:00Z',completed_at:'2026-10-25T13:04:30Z',
+      steps:[
+        'Assert daily job is explicitly limited to known IDs and zero new searches',
+        'Read authenticated existing checkpoint (never mutate)',
+        'Recheck stable trusted baseline of up to 250 shared-film candidates (zero searches)',
+        'Derive protected best-effort watch shortcuts from completed QA (zero API calls)',
+        'Upload protected baseline review only – no publicly exposed direct routes',
+      ].map(name=>({name,status:'completed',conclusion:'success'}))}
+    const jobs=vi.fn(async()=>[job])
+    const opts={runs:[central],repository:repo,deploySha,now:NOW,listArtifacts:async()=>[art()],compareCommits:async()=>({status:'ahead'}),listAttemptJobs:jobs}
+    const selected=await selectBestEffortSource(opts)
+    expect(selected).toMatchObject({sourceRunId:central.id,sourceStartedAt:job.started_at,sourceCompletedAt:job.completed_at,artifactId:8001})
+    expect(jobs).toHaveBeenCalledExactlyOnceWith(central.id,1)
+    expect(safePublicBestEffortProjection(preview(),selected,{now:NOW,repository:repo}).count).toBe(1)
+    for(const bad of [{...job,conclusion:'skipped'},{...job,run_attempt:2},{...job,run_id:42},{...job,name:'Unrelated job'},{...job,steps:job.steps.slice(1)},{...job,steps:job.steps.map((s,i)=>i===0?{...s,conclusion:'failure'}:s)}]){
+      expect(await selectBestEffortSource({...opts,listAttemptJobs:async()=>[bad]})).toBeNull()
+    }
+    expect(await selectBestEffortSource({...opts,listAttemptJobs:async()=>[job,job]})).toBeNull()
+    expect(await selectBestEffortSource({...opts,listAttemptJobs:undefined})).toBeNull()
+    expect(await selectBestEffortSource({...opts,runs:[{...central,run_attempt:2}]})).toBeNull()
+    expect(await selectBestEffortSource({...opts,runs:[{...central,event:'push'}]})).toBeNull()
+    expect(await selectBestEffortSource({...opts,listArtifacts:async()=>[{...art(),created_at:'2026-10-25T12:55:00Z'},{...art(),id:8002,created_at:'2026-10-25T13:05:45Z'}]})).toMatchObject({artifactId:8001})
+    expect(await selectBestEffortSource({...opts,listArtifacts:async()=>[{...art(),created_at:'2026-10-25T13:06:00Z'}]})).toBeNull()
+  })
   it('rejects fork/branch/failure/expired/outdated/replaced review artifact',async()=>{
     for(const alter of [
       x=>{x.head_branch='feature'},
