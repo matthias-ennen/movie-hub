@@ -4,7 +4,6 @@ import {dirname,resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {validateLiveCatalog,validateLiveSearchIndex} from './restore-live-tmdb-data.mjs'
-import {verifyPublicationWithBoundedConvergence} from './verify-published-data.mjs'
 
 export const TMDB_REFERENCE_PATH='artifacts/tmdb-data/published-baseline.json'
 const ORIGIN='https://movie-hub-62459.web.app'
@@ -63,7 +62,8 @@ export async function captureTmdbBaselineReference({
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
-  verifyPublicationWithBoundedConvergence({verify:()=>captureTmdbBaselineReference()})
+  import('./verify-published-data.mjs')
+    .then(({verifyPublicationWithBoundedConvergence})=>verifyPublicationWithBoundedConvergence({verify:()=>captureTmdbBaselineReference()}))
     .then(summary=>console.log(JSON.stringify(summary)))
     .catch(error=>{console.error(error.message);process.exitCode=1})
 }
