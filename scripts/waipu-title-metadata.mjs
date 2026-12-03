@@ -118,6 +118,12 @@ export class WaipuTmdbMetadataClient {
       error.metadataResourceId = resource ? Number(resource[2]) : null
       error.code = response.status === 404 ? 'TMDB_METADATA_NOT_FOUND' : 'TMDB_METADATA_REQUEST_FAILED'
       error.status = response.status
+      if (response.status === 404) {
+        try {
+          const body = await response.json()
+          error.tmdbResourceAbsent = body?.success === false && body?.status_code === 34
+        } catch { error.tmdbResourceAbsent = false }
+      }
       throw error
     }
     return response.json()
@@ -300,4 +306,37 @@ export function mergeWaipuMetadataRecovery(previous,recovery){
     if(!Number.isFinite(current)||Date.parse(entry.metadataUpdatedAt)>current)byKey.set(key,entry)
   }
   return [...byKey.values()]
+}
+
+// Only recheck exact series identities previously recorded by Waipu's private
+// metadata recovery. A new confirmed TMDB 404/34 is required in every run.
+// This is not a permanent negative match cache or a general HTTP error bypass.
+export function createWaipuMissingSeriesReview(previous, {request, maxSeries=10}={}) {
+  const prior = previous?.unresolvedNotFound ?? []
+  if (!Array.isArray(prior)) throw new Error('WAIPU_METADATA_RECOVERY_EVIDENCE_INVALID')
+  const candidates = new Map()
+  for(const item of prior) {
+    if(item?.resource!=='tv'||item.status!==404||!Number.isSafeInteger(item.resourceId)||item.resourceId<=0||item.key!==`series:${item.resourceId}`)continue
+    candidates.set(item.key,item.resourceId)
+  }
+  if(candidates.size>maxSeries)throw new Error('WAIPU_MISSING_SERIES_REVIEW_LIMIT')
+  if(candidates.size&&typeof request!=='function')throw new Error('WAIPU_MISSING_SERIES_RECHECK_REQUIRED')
+  const reviewed=new Map(), confirmed=[]
+  return {confirmed, async isUnavailable(match) {
+    if(match?.type!=='series')return false
+    const key=canonicalTitleKey(match),id=candidates.get(key)
+    if(!id)return false
+    if(!reviewed.has(key))reviewed.set(key,(async()=>{
+      try {
+        const detail=await request(`/tv/${id}`)
+        if(detail?.id!==id||typeof detail.name!=='string'||!detail.name.trim())throw new Error('WAIPU_MISSING_SERIES_RECHECK_INVALID')
+        return false
+      } catch(error) {
+        if(error?.code!=='TMDB_METADATA_NOT_FOUND'||error.status!==404||error.metadataResource!=='tv'||error.metadataResourceId!==id||error.tmdbResourceAbsent!==true)throw error
+        confirmed.push({key,resource:'tv',resourceId:id,status:404})
+        return true
+      }
+    })())
+    return reviewed.get(key)
+  }}
 }

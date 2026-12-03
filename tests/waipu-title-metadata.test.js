@@ -6,6 +6,7 @@ import {
   requireCompleteWaipuTitleMetadata,
   readWaipuMetadataRecovery,
   mergeWaipuMetadataRecovery,
+  createWaipuMissingSeriesReview,
 } from '../scripts/waipu-title-metadata.mjs'
 
 function airingEntry(overrides = {}) {
@@ -222,6 +223,37 @@ describe('Waipu title metadata enrichment', () => {
     const record=vi.fn(),save=vi.fn()
     await expect(enrichWaipuTitleMetadata([airingEntry()],{onUnresolvedNotFound:record,onValidatedFetchedMetadata:save,loadTitleMetadata:async()=>{throw Object.assign(Error('forbidden'),{code:'TMDB_METADATA_REQUEST_FAILED',status:403})}})).rejects.toThrow('forbidden')
     expect(record).not.toHaveBeenCalled();expect(save).not.toHaveBeenCalled()
+  })
+
+  it('rechecks only the exact previously missing series and does not persist a permanent negative decision',async()=>{
+    const previous={unresolvedNotFound:[{key:'series:42',resource:'tv',resourceId:42,status:404},{key:'movie:99',resource:'collection',resourceId:99,status:404}]}
+    const request=vi.fn(async()=>{throw Object.assign(Error('missing'),{code:'TMDB_METADATA_NOT_FOUND',status:404,metadataResource:'tv',metadataResourceId:42,tmdbResourceAbsent:true})})
+    const review=createWaipuMissingSeriesReview(previous,{request})
+    expect(await review.isUnavailable({type:'series',tmdbId:42})).toBe(true)
+    expect(await review.isUnavailable({type:'series',tmdbId:42})).toBe(true)
+    expect(await review.isUnavailable({type:'movie',tmdbId:42})).toBe(false)
+    expect(await review.isUnavailable({type:'series',tmdbId:99})).toBe(false)
+    expect(request).toHaveBeenCalledExactlyOnceWith('/tv/42')
+    expect(review.confirmed).toEqual([{key:'series:42',resource:'tv',resourceId:42,status:404}])
+    const next=createWaipuMissingSeriesReview(previous,{request:async()=>({id:42,name:'Returned series'})})
+    expect(await next.isUnavailable({type:'series',tmdbId:42})).toBe(false)
+    expect(next.confirmed).toEqual([])
+  })
+  it('never treats generic 404, collection errors or invalid recheck responses as verified absent series',async()=>{
+    const previous={unresolvedNotFound:[{key:'series:42',resource:'tv',resourceId:42,status:404}]}
+    for(const error of [{code:'TMDB_METADATA_NOT_FOUND',status:404,metadataResource:'tv',metadataResourceId:42},{code:'TMDB_METADATA_NOT_FOUND',status:404,metadataResource:'collection',metadataResourceId:42,tmdbResourceAbsent:true},{status:403}]){
+      const review=createWaipuMissingSeriesReview(previous,{request:async()=>{throw Object.assign(Error('failure'),error)}})
+      await expect(review.isUnavailable({type:'series',tmdbId:42})).rejects.toThrow('failure')
+      expect(review.confirmed).toEqual([])
+    }
+    const invalid=createWaipuMissingSeriesReview(previous,{request:async()=>({id:43,name:'Other'})})
+    await expect(invalid.isUnavailable({type:'series',tmdbId:42})).rejects.toThrow('WAIPU_MISSING_SERIES_RECHECK_INVALID')
+  })
+  it('recognizes authoritative TMDB 404 status code 34 only',async()=>{
+    for(const [body,expected] of [[{success:false,status_code:34},true],[{success:false,status_code:7},false]]){
+      const client=new WaipuTmdbMetadataClient({token:'test-token',fetchImpl:async()=>({ok:false,status:404,json:async()=>body})})
+      await expect(client.request('/tv/42')).rejects.toMatchObject({tmdbResourceAbsent:expected,metadataResource:'tv',metadataResourceId:42})
+    }
   })
 
   it('loads German certification together with the TMDB details', async () => {

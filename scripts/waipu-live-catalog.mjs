@@ -29,6 +29,7 @@ import {
   requireCompleteWaipuTitleMetadata,
   readWaipuMetadataRecovery,
   mergeWaipuMetadataRecovery,
+  createWaipuMissingSeriesReview,
 } from './waipu-title-metadata.mjs'
 import { readTmdbChangeSet, tmdbChangedTitleTimes } from './tmdb-change-queue.mjs'
 import { createWaipuSeriesConflictPlan } from './waipu-series-conflict-plan.mjs'
@@ -296,6 +297,7 @@ export async function buildWaipuLiveCatalog({
   cachedProgramIds = null,
   recoverDetailBacklog = false,
   detailRecoveryOnly = false,
+  reviewUnavailableMatch = null,
   now = Date.now,
   onProgress = null,
   onMatcherLosses = null,
@@ -533,8 +535,11 @@ export async function buildWaipuLiveCatalog({
     })
     increment(metrics.matchCache, decision.cache || 'unknown')
     increment(metrics.matchSources, decision.source || 'unknown')
-    if (decision.status !== 'matched') {
-      increment(metrics.matchRejected, decision.reason || 'unmatched')
+    const confirmedUnavailable = decision.status === 'matched' && typeof reviewUnavailableMatch === 'function'
+      && await reviewUnavailableMatch(decision.match) === true
+    if (decision.status !== 'matched' || confirmedUnavailable) {
+      const rejectionReason = confirmedUnavailable ? 'tmdb_title_unavailable' : decision.reason || 'unmatched'
+      increment(metrics.matchRejected, rejectionReason)
       unresolvedPrograms.push({
         programId,
         type: normalized.type,
@@ -550,14 +555,14 @@ export async function buildWaipuLiveCatalog({
         subGenres: normalized.subGenres || [],
         classificationConfidence: normalized.classification?.confidence || null,
         classificationSignals: normalized.classification?.signals || [],
-        reason: decision.reason || 'unmatched',
+        reason: rejectionReason,
         matcherVersion: decision.matcherVersion || null,
         checkedAt: decision.checkedAt || null,
         source: decision.source || null,
         cache: decision.cache || null,
         diagnostic: decision.diagnostic || null,
       })
-      if (typeof searchTmdb !== 'function' && decision.source === 'local') {
+      if (!confirmedUnavailable && typeof searchTmdb !== 'function' && decision.source === 'local') {
         metrics.matchSearchUnavailable += 1
       }
       continue
@@ -1071,6 +1076,12 @@ async function main() {
     }
     try {
       const candidates = localTmdbCandidates({ catalog, searchIndex })
+      const metadataRecoveryPath = resolve(projectRoot, 'artifacts/waipu-sync/metadata-recovery.json')
+      const metadataRecoveryEnabled = live && !testMode && !detailRecoveryOnly
+      const previousRecovery = metadataRecoveryEnabled ? await readJson(metadataRecoveryPath) : null
+      const recoveryEntries = readWaipuMetadataRecovery(previousRecovery)
+      const missingSeriesReview = metadataRecoveryEnabled && isTrustedCentralNightlyEvent(process.env)
+        ? createWaipuMissingSeriesReview(previousRecovery, {request: tmdbMetadataClient ? path => tmdbMetadataClient.request(path) : null}) : null
       let seriesConflictPlan = null
       if (live && !detailRecoveryOnly && !testMode && isTrustedCentralNightlyEvent(process.env)) {
         try {
@@ -1112,6 +1123,7 @@ async function main() {
         reuseExactLocalMovieDetails: live,
         cachedProgramIds: new Set(programRecords.map((record) => record.key)),
         detailRecoveryOnly,
+        reviewUnavailableMatch: missingSeriesReview ? match => missingSeriesReview.isUnavailable(match) : null,
         recoverDetailBacklog: live && !testMode && !resetCircuit && isTrustedCentralNightlyEvent(process.env)
           && process.env.WAIPU_DETAIL_RECOVERY_FIRST === '1',
         onMatcherLosses: value => writeJsonAtomic(resolve(projectRoot, 'artifacts/matcher-loss-input/waipu.json'), value),
@@ -1133,9 +1145,6 @@ async function main() {
       const changedTitleKeys = tmdbChangedTitleTimes(await readTmdbChangeSet())
       // Keep newly validated canonical metadata in the private Waipu checkpoint,
       // including when a later title fails. Do not relax publication completeness.
-      const metadataRecoveryPath = resolve(projectRoot, 'artifacts/waipu-sync/metadata-recovery.json')
-      const metadataRecoveryEnabled = live && !testMode
-      const recoveryEntries = metadataRecoveryEnabled ? readWaipuMetadataRecovery(await readJson(metadataRecoveryPath)) : new Map()
       const metadataNotFound = []
       const wantedKeys = new Set(liveCatalog.titles.entries.map(entry => canonicalTitleKey(entry.type, entry.tmdbId)))
       for (const key of recoveryEntries.keys()) if (!wantedKeys.has(key)) recoveryEntries.delete(key)
@@ -1164,14 +1173,14 @@ async function main() {
       })
       } finally {
         if (metadataRecoveryEnabled) {
-          await writeJsonAtomic(metadataRecoveryPath, {kind:'waipu-metadata-recovery',version:1,entries:[...recoveryEntries.values()],unresolvedNotFound:metadataNotFound})
+          await writeJsonAtomic(metadataRecoveryPath, {kind:'waipu-metadata-recovery',version:1,entries:[...recoveryEntries.values()],unresolvedNotFound:[...(missingSeriesReview?.confirmed||[]),...metadataNotFound]})
           // GitHub logs remain counts-only; resource identities stay in the private checkpoint.
           const unresolvedByResource = {movie:0,tv:0,collection:0,unknown:0}
           for (const item of metadataNotFound) {
             const scope = Object.hasOwn(unresolvedByResource,item.resource) ? item.resource : 'unknown'
             unresolvedByResource[scope] += 1
           }
-          console.log(JSON.stringify({kind:'waipu-metadata-recovery-counts',validatedCached:recoveryEntries.size,unresolvedNotFound:metadataNotFound.length,unresolvedByResource,publicationAuthorized:false}))
+          console.log(JSON.stringify({kind:'waipu-metadata-recovery-counts',validatedCached:recoveryEntries.size,unresolvedNotFound:metadataNotFound.length,unresolvedByResource,confirmedUnavailableSeries:missingSeriesReview?.confirmed.length||0,publicationAuthorized:false}))
         }
       }
       liveCatalog.titles = titleArtifact(metadata.entries)
