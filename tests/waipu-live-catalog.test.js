@@ -558,6 +558,26 @@ describe('Waipu cache record loading', () => {
 })
 
 describe('Waipu live catalog publication', () => {
+  it('keeps verified unavailable series unresolved before constructing every public projection',async()=>{
+    const series=gridProgram({id:'missing-series',title:'Mankells Wallander',genre:'Serien',seriesId:'wallander',episodeTitle:'Das Leck'})
+    const review=vi.fn(async match=>match.type==='series'&&match.tmdbId===7263)
+    const evidence=vi.fn()
+    const result=await buildWaipuLiveCatalog(buildFixture({
+      programs:[gridProgram(),series],
+      loadProgramDetail:async id=>id==='missing-series'?detail({id,title:'Mankells Wallander',originalTitle:'Wallander',productionYear:2009,mainGenre:'Serien',seriesId:'wallander',seasonNumber:2,episodeNumber:7,episodeTitle:'Das Leck'}):detail(),
+      candidates:[movieCandidate(),{tmdbId:7263,type:'series',title:'Wallander',originalTitle:'Wallander',year:2005}],
+      reviewUnavailableMatch:review,onMatcherLosses:evidence,
+    }))
+    expect(result.index.counts).toEqual({stations:1,titles:1,broadcasts:1})
+    expect(result.titles.entries.map(x=>x.tmdbId)).toEqual([667739])
+    expect(result.shards.zdf.airings.map(x=>x.tmdbId)).toEqual([667739])
+    expect(Object.values(result.days).flatMap(x=>x.airings).map(x=>x.tmdbId)).toEqual([667739])
+    expect(result.adapterEnvelope.records).toHaveLength(1)
+    expect(result.unresolved.entries).toEqual([expect.objectContaining({programId:'missing-series',reason:'tmdb_title_unavailable'})])
+    expect(evidence).toHaveBeenCalledWith(expect.objectContaining({matchedPrograms:1,unresolvedPrograms:[expect.objectContaining({reason:'tmdb_title_unavailable'})]}))
+    expect(validateWaipuLiveCatalog(result)).toBe(true)
+  })
+
   it('deduplicates grid rows, loads each detail once and publishes canonical station shards', async () => {
     const first = gridProgram()
     const series = gridProgram({
