@@ -8,6 +8,8 @@ import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { TMDB_REFERENCE_PATH, validateTmdbBaselineReference } from './tmdb-baseline-reference.mjs'
+
 const exec = promisify(execFile)
 const files = {
   waipu: [
@@ -16,7 +18,7 @@ const files = {
     'artifacts/waipu-live/detail-status.json',
     'artifacts/waipu-live/unresolved.json',
   ],
-  tmdb: ['artifacts/tmdb-data/state.json', 'artifacts/tmdb-data/last-run.json'],
+  tmdb: ['artifacts/tmdb-data/state.json', 'artifacts/tmdb-data/last-run.json', TMDB_REFERENCE_PATH],
   joyn: ['artifacts/joyn-sync', 'artifacts/joyn-live/match-cache.json', 'artifacts/joyn-live/lookup-cache.json', 'artifacts/joyn-live/metadata-cache.json'],
 }
 const required = {
@@ -99,6 +101,9 @@ async function validateExtracted(root, group) {
     throw new Error('Invalid TMDB checkpoint.')
   }
   await checkRegularTree(resolve(root, 'artifacts'))
+  if (group === 'tmdb' && await exists(resolve(root, TMDB_REFERENCE_PATH))) {
+    validateTmdbBaselineReference(JSON.parse(await readFile(resolve(root, TMDB_REFERENCE_PATH), 'utf8')))
+  }
 }
 
 export async function makeArchive({ root, group }) {

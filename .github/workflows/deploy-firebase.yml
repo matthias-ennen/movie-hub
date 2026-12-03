@@ -860,6 +860,13 @@ jobs:
         id: tmdb_change_commit
         run: npm run tmdb:changes:commit
 
+      # Preserve the last exactly observed broad TMDB generation as a historical
+      # recovery reference, never as proof of current provider availability.
+      - name: Capture verified historical TMDB baseline
+        id: tmdb_baseline_reference
+        if: ${{ !cancelled() && inputs.nightly_chain && env.MOVIEHUB_LIGHT_MODE != 'true' && steps.tmdb_change_commit.outcome == 'success' && steps.publication_verify.outcome == 'success' && steps.recovery_restore_tmdb.outcome == 'success' && env.DATA_CHECKPOINT_ENABLED == 'true' && env.DATA_CHECKPOINT_BUCKET != '' }}
+        run: node scripts/tmdb-baseline-reference.mjs
+
       - name: Save persistent TMDB change state
         if: ${{ always() && steps.tmdb_changes.outcome == 'success' }}
         uses: actions/cache/save@v6
