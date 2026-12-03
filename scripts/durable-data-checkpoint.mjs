@@ -187,7 +187,20 @@ function validGeneration(value) {
 async function readPointer(bucket, group) {
   let metadata
   try { [metadata] = await bucket.file(pointerPath(group)).getMetadata() }
-  catch (error) { if (Number(error?.code) === 404) return null; throw error }
+  catch (error) {
+    if (Number(error?.code) !== 404) throw error
+    // A missing object can also mean a missing bucket or lost access. Require
+    // a successful, empty listing of this exact group before calling it absent.
+    // Existing archives without a pointer are recovery evidence, not permission
+    // to clear history; a concurrently created pointer also makes this fail closed.
+    const [existing, nextQuery] = await bucket.getFiles({
+      prefix: `${prefix}/${group}/`, maxResults: 1, autoPaginate: false,
+    })
+    if (!Array.isArray(existing) || existing.length || nextQuery) {
+      throw new Error('Checkpoint pointer absent but group history or listing uncertainty remains; review required.')
+    }
+    return null
+  }
   const generation = String(metadata?.generation ?? '')
   if (!validGeneration(generation) || generation === '0') throw new Error('Invalid checkpoint pointer generation.')
   // A disappeared version after metadata read is a conflict, not a cold start.
