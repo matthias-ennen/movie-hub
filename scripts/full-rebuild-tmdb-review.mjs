@@ -73,9 +73,11 @@ export function reviewRebuiltTmdbSearch({ reference, currentIndex, broadEntries,
   };
 }
 
-// Restore through the existing checksum-verified archive path. Never accept a
-// caller-supplied destination or write to the live search index.
-export async function rehearseFullRebuildTmdb({ archives, currentIndex, broadEntries, scans, now = Date.now() }) {
+// Restore through the existing checksum-verified archive path. Stage the old
+// index ONLY at the original generator's comparison input, never as current
+// public/catalog.json or public/search-index.json. The caller owns the new
+// temporary directory on success; no caller-supplied output path is accepted.
+export async function prepareTmdbRebuildWorkspace({ archives, now = Date.now() } = {}) {
   const restored = await rehearseFullRebuildRestore({ archives, now });
   try {
     let reference;
@@ -85,9 +87,23 @@ export async function rehearseFullRebuildTmdb({ archives, currentIndex, broadEnt
       if (error?.code === 'ENOENT') throw new Error('TMDB_REBUILD_HISTORICAL_REFERENCE_MISSING');
       throw error;
     }
+    validateTmdbBaselineReference(reference);
     requireCondition(Date.parse(reference.capturedAt) <= Date.parse(archives.tmdb.savedAt) + CLOCK_TOLERANCE_MS,
       'TMDB_REBUILD_REFERENCE_ARCHIVE_TIME_INVALID');
-    const review = reviewRebuiltTmdbSearch({ reference, currentIndex, broadEntries, scans, now });
+    const baselinePath = path.join(restored.root, 'artifacts/workflow-baseline/search-index.json');
+    await fs.mkdir(path.dirname(baselinePath), { recursive: true });
+    await fs.writeFile(baselinePath, JSON.stringify(reference.searchIndex) + '\n', { flag: 'wx', mode: 0o600 });
+    return { ...restored, baselinePath, reference, executionAuthorized: false, publicationAuthorized: false };
+  } catch (error) {
+    await fs.rm(restored.root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export async function rehearseFullRebuildTmdb({ archives, currentIndex, broadEntries, scans, now = Date.now() }) {
+  const restored = await prepareTmdbRebuildWorkspace({ archives, now });
+  try {
+    const review = reviewRebuiltTmdbSearch({ reference: restored.reference, currentIndex, broadEntries, scans, now });
     return { ...review, restoreReport: restored.report };
   } finally {
     await fs.rm(restored.root, { recursive: true, force: true });
