@@ -64,7 +64,7 @@ export async function bootstrapHistoricalReference(bucket,{request=fetch,now=()=
     requireCondition(isDeepStrictEqual(status,await hostedJson('data-status.json',request,now)),'HOSTED_STATUS_CHANGED')
     const reference=JSON.parse(await readFile(join(root,TMDB_REFERENCE_PATH),'utf8'))
     reference.captureMode='stable-hosting-bootstrap'
-    reference.committedGenerationMatched=true
+    reference.checkpointCommitVerified=true
     // A stable Hosting snapshot is not the same as a new full-build readback.
     await writeFile(join(root,TMDB_REFERENCE_PATH),JSON.stringify(reference)+'\n',{mode:0o600})
     requireCondition(priorState.equals(await readFile(join(root,statePath)))&&priorRun.equals(await readFile(join(root,runPath))),'COMMITTED_STATE_CHANGED')
@@ -72,7 +72,7 @@ export async function bootstrapHistoricalReference(bucket,{request=fetch,now=()=
     requireCondition(String(metadata?.generation)===pointer.pointerGeneration,'CHECKPOINT_GENERATION_CHANGED')
     const uploaded=await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:pointer.pointerGeneration})
     await downloadCheckpoint({root,group:'tmdb',bucket,apply:false,requirePresent:true,expectedSha256:uploaded.sha256})
-    return {...summary,kind:'moviehub-historical-reference-bootstrap',status:'saved-and-probed',checkpointWrites:1,
+    return {...summary,kind:'moviehub-historical-reference-bootstrap',status:'saved-and-probed',checkpointUpdates:1,
       sourceRequests:0,hostingReads:6,publicationAuthorized:false,committedStatePreserved:true}
   }finally{await rm(root,{recursive:true,force:true})}
 }
