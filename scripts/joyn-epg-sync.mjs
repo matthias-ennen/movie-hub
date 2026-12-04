@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, writeFile, readdir, rm } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import { parseEpgDays } from './epg-horizon-config.mjs'
+import { EPG_DAY_CHOICES, parseEpgDays } from './epg-horizon-config.mjs'
 
 const DAY = 86400000
 const HOUR = 3600000
@@ -69,7 +69,7 @@ export async function syncJoynEpg({
   const start = Date.parse(horizon.start)
   const end = Date.parse(horizon.endExclusive)
   const days = (end - start) / DAY
-  if (!Number.isFinite(start) || ![3,7,14].includes(days) || !streams?.length || (days !== 14 && isolatedTest !== true)) {
+  if (!Number.isFinite(start) || !EPG_DAY_CHOICES.includes(days) || !streams?.length || (days !== 14 && isolatedTest !== true)) {
     throw new Error('A 14-day horizon and Joyn station inventory are required; shorter horizons are isolated-test only.')
   }
   const path = resolve(directory, 'checkpoint.json')
