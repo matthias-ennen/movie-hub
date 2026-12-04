@@ -88,20 +88,20 @@ async function exercise(horizons){
 describe('EPG horizon contract and isolated fixture exercises',()=>{
   it('defaults to all 14 for the existing reference path',()=>{
     expect(resolveEpgConfig().horizons).toEqual({waipu:14,joyn:14,xmltv:14})
-    for(const mode of ['full','compact','themes','waipu-recovery','joyn-recovery','waipu-detail-recovery'])expect(()=>resolveEpgConfig({mode,joyn:3})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
+    for(const mode of ['full','compact','themes','waipu-recovery','joyn-recovery','waipu-detail-recovery'])for(const days of [3,7,10])for(const source of ['waipu','joyn','xmltv'])expect(()=>resolveEpgConfig({mode,[source]:days})).toThrow('EPG_SHORT_HORIZON_REQUIRES_ISOLATED_TEST')
   })
   it('rejects invalid values rather than silently clamping',()=>{
-    for(const bad of [0,5,10,15,'03','3.0',null,true,'',NaN])expect(()=>parseEpgDays(bad)).toThrow('EPG_HORIZON_INVALID')
+    for(const bad of [0,5,9,11,15,'03','3.0',null,true,'',NaN])expect(()=>parseEpgDays(bad)).toThrow('EPG_HORIZON_INVALID')
   })
-  it.each([3,7,14])('exercises %i-day fixtures independently',async days=>{
+  it.each([3,7,10,14])('exercises %i-day fixtures independently',async days=>{
     await exercise(resolveEpgConfig({mode:'epg-test',waipu:days,joyn:days,xmltv:days}).horizons)
   },30000)
   it('exercises mixed adapter horizons',async()=>{
-    await exercise(resolveEpgConfig({mode:'epg-test',waipu:3,joyn:7,xmltv:14}).horizons)
+    await exercise(resolveEpgConfig({mode:'epg-test',waipu:3,joyn:10,xmltv:14}).horizons)
   },30000)
-  it('blocks short Joyn sync before any source request without explicit isolated-test mode',async()=>{
+  it.each([3,7,10])('blocks %i-day Joyn sync before any source request without explicit isolated-test mode',async days=>{
     let called=false
-    await expect(syncJoynEpg({streams:[stream],now,horizon:joynImportHorizon(now,3),
+    await expect(syncJoynEpg({streams:[stream],now,horizon:joynImportHorizon(now,days),
       requestWindow:async()=>{called=true;return []}})).rejects.toThrow('isolated-test only')
     expect(called).toBe(false)
   })
