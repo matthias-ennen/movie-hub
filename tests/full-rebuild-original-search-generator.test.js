@@ -23,8 +23,10 @@ async function put(root,path,value){
   await writeFile(join(root,path),JSON.stringify(value))
 }
 function historicalEntries(){
-  return ['movie','series'].flatMap(type=>Array.from({length:providerCount},(_,p)=>
-    Array.from({length:100},(_,i)=>({type,tmdbId:(p+1)*1000+i+1}))).flat()
+  return ['movie','series'].flatMap(type=>
+    Array.from({length:providerCount*100},(_,i)=>({
+      type,tmdbId:(Math.floor(i/100)+1)*1000+i%100+1,
+    })))
 }
 async function fixture(){
   const root=await mkdtemp(join(tmpdir(),'moviehub-original-search-source-'))
