@@ -24,31 +24,34 @@ on:
           - joyn-recovery
           - waipu-detail-recovery
       waipu_epg_days:
-        description: "Waipu EPG-Horizont (3/7 nur epg-test)"
+        description: "Waipu EPG-Horizont (3/7/10 nur epg-test)"
         type: choice
         required: true
         default: '14'
         options:
           - '3'
           - '7'
+          - '10'
           - '14'
       joyn_epg_days:
-        description: "Joyn EPG-Horizont (3/7 nur epg-test)"
+        description: "Joyn EPG-Horizont (3/7/10 nur epg-test)"
         type: choice
         required: true
         default: '14'
         options:
           - '3'
           - '7'
+          - '10'
           - '14'
       xmltv_epg_days:
-        description: "XMLTV EPG-Horizont (3/7 nur epg-test)"
+        description: "XMLTV EPG-Horizont (3/7/10 nur epg-test)"
         type: choice
         required: true
         default: '14'
         options:
           - '3'
           - '7'
+          - '10'
           - '14'
       shared_tmdb_cache:
         description: "Gemeinsamer TMDB-Cache: einmalig oder persistent (nur full, sonst aus)"

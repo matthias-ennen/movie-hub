@@ -2,9 +2,9 @@
 import {pathToFileURL} from 'node:url'
 import {resolve} from 'node:path'
 
-export const EPG_DAY_CHOICES=Object.freeze([3,7,14])
+export const EPG_DAY_CHOICES=Object.freeze([3,7,10,14])
 export function parseEpgDays(value){
-  if(typeof value==='string'&&/^(3|7|14)$/.test(value))return Number(value)
+  if(typeof value==='string'&&/^(3|7|10|14)$/.test(value))return Number(value)
   if(typeof value==='number'&&EPG_DAY_CHOICES.includes(value))return value
   throw Error('EPG_HORIZON_INVALID')
 }
@@ -20,5 +20,5 @@ export function configFromEnv(env=process.env){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   try{console.log(JSON.stringify(configFromEnv()))}
-  catch{console.error('EPG configuration rejected: select 3, 7 or 14; shorter horizons require epg-test.');process.exitCode=1}
+  catch{console.error('EPG configuration rejected: select 3, 7, 10 or 14; shorter horizons require epg-test.');process.exitCode=1}
 }
