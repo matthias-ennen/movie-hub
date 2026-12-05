@@ -15,6 +15,8 @@ on:
     branches: [main]
     paths:
       - .github/workflows/isolated-tmdb-season-continue.yml
+      # An explicitly marked receipt update can request the next bounded run.
+      - docs/_work/AP00_SEASON_CONTINUATION.md
 permissions:
   contents: read
 concurrency:

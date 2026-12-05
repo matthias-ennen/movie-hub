@@ -439,6 +439,8 @@ describe('AP00 explicit bounded season continuation',()=>{
     expect(workflow).toContain('[isolated-season-continue-once:')
     expect(workflow).toContain('inputs.expected_sha256')
     expect(workflow).toContain('run-isolated-season-handoff.mjs continue')
+    expect(workflow).toContain('docs/_work/AP00_SEASON_CONTINUATION.md')
+    expect(workflow).toContain("contains(github.event.head_commit.message, '[isolated-season-continue-once:')")
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|firebase deploy|restore tmdb/)
   })
 })
