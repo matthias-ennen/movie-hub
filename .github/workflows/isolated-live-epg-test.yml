@@ -1,6 +1,12 @@
 name: Isolated live EPG three-day test (no publication)
 on:
   workflow_dispatch:
+    inputs:
+      test_mode:
+        description: 'Restore pilot or empty-state cold pilot'
+        type: choice
+        default: restore
+        options: [restore, cold]
   push:
     branches: [main]
     paths:
@@ -9,7 +15,7 @@ permissions:
   contents: read
 jobs:
   probe:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-live-epg-test-once]'))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-live-epg-test-once]') || contains(github.event.head_commit.message, '[isolated-epg-cold-start-once]')))) }}
     concurrency:
       group: firebase-production
       cancel-in-progress: false
@@ -36,4 +42,6 @@ jobs:
           workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
       - name: Run bounded live source test in disposable workspace (no cloud writes)
+        env:
+          ISOLATED_EPG_TEST_MODE: ${{ (inputs.test_mode == 'cold' || contains(github.event.head_commit.message, '[isolated-epg-cold-start-once]')) && 'cold' || 'restore' }}
         run: node scripts/test-isolated-live-epg.mjs
