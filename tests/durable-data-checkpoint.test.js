@@ -13,6 +13,10 @@ import {
 
 import {stageSeasonRecovery,restoreSeasonRecovery,SEASON_RECOVERY_PATH,validateSeasonRecoveryDirectory} from '../scripts/tmdb-season-recovery-bundle.mjs'
 
+import {runSeasonHandoff,verifyHandoffProgress} from '../scripts/run-isolated-season-handoff.mjs'
+import {TMDB_REBUILD_STAGE_LIMITS} from '../scripts/tmdb-rebuild-transport.mjs'
+import {SEASON_RECOVERY_FILES} from '../scripts/tmdb-season-recovery-bundle.mjs'
+
 const directories = []
 async function workspace() {
   const root = await mkdtemp(join(tmpdir(), 'movie-hub-checkpoint-test-'))
@@ -280,7 +284,7 @@ async function seasonSource(root){
       await put(root,'public/'+directory+'/'+bucket+'.json',{kind:kind+'-shard',version:1,bucket,generatedAt,entries})
     }
     await put(root,'public/'+directory+'/manifest.json',{kind:kind+'-manifest',version:1,bucketCount,generatedAt,shards,
-      ...(directory==='search-details'?{count:1}:{availableSeasonCount:1,requestedSeasonCount:3,pendingSeasonCount:2})})
+      ...(directory==='search-details'?{count:1}:{availableSeasonCount:1,requestedSeasonCount:3,pendingSeasonCount:2,failedCount:0,aliasFailedCount:0})})
   }
 }
 describe('isolated TMDB season recovery archive',()=>{
@@ -325,4 +329,61 @@ describe('isolated TMDB season recovery archive',()=>{
     await rm(join(source,'public/series-details/02.json'))
     await expect(stageSeasonRecovery({sourcePublic:join(source,'public'),checkpointRoot:source})).rejects.toMatchObject({code:'ENOENT'})
   },30000)
+})
+
+describe('AP00 separate runner handoff',()=>{
+  it('seeds and resumes a verified generation, advances its CAS pointer, and refuses another cold start',async()=>{
+    const source=await workspace(),checkout=await workspace(),bucket=fakeBucket()
+    const clock=()=>Date.parse('2026-12-05T11:00:00.000Z')
+    for(const dir of ['src','scripts','node_modules'])await mkdir(join(checkout,dir))
+    await put(checkout,'package.json',{type:'module'})
+    await seasonSource(source)
+    const generate=async({onValidatedOutput})=>{
+      await onValidatedOutput({root:source,report:{series:{failed:0,aliasFailed:0,pending:2}}})
+      return {passed:true}
+    }
+    const seeded=await runSeasonHandoff({phase:'seed',checkout,bucket,clock,generate})
+    expect(seeded).toMatchObject({passed:true,available:1,requested:3,pending:2,isolatedCheckpointWrites:1,publicationAuthorized:false})
+    await rm(join(source,'public'),{recursive:true})
+    await expect(runSeasonHandoff({phase:'seed',checkout,bucket,clock,generate})).rejects.toThrow('HANDOFF_ALREADY_EXISTS')
+    await expect(runSeasonHandoff({phase:'resume',checkout,bucket,clock,expectedSha256:'0'.repeat(64)})).rejects.toThrow('snapshot changed')
+    const runStage=async(root,stage)=>{
+      expect(stage).toBe('series')
+      const shardPath='public/series-details/01.json'
+      const shard=JSON.parse(await readFile(join(root,shardPath),'utf8'))
+      expect(shard.entries.map(x=>x.seasonNumber)).toEqual([1])
+      shard.entries.push({seriesTmdbId:257,seasonNumber:2,episodes:[]})
+      await put(root,shardPath,shard)
+      const path='public/series-details/manifest.json'
+      const manifest=JSON.parse(await readFile(join(root,path),'utf8'))
+      manifest.shards[1].count=2
+      await put(root,path,{...manifest,availableSeasonCount:2,pendingSeasonCount:1,failedCount:0,aliasFailedCount:0})
+      await put(root,'artifacts/tmdb-rebuild-transport-series.json',{stage:'series',requests:1,limit:TMDB_REBUILD_STAGE_LIMITS.series,stopped:null})
+    }
+    const resumed=await runSeasonHandoff({phase:'resume',checkout,bucket,clock,expectedSha256:seeded.sha256,runStage})
+    expect(resumed).toMatchObject({passed:true,available:2,requested:3,pending:1,requests:1,publicationAuthorized:false,
+      progress:{before:1,after:2,added:1,lost:0,passed:true}})
+    expect(resumed.sha256).not.toBe(seeded.sha256)
+    const restored=await downloadCheckpoint({root:await workspace(),group:'tmdb-season-recovery',bucket,apply:false,requirePresent:true})
+    expect(restored.sha256).toBe(resumed.sha256)
+    expect([...bucket.objects.keys()].every(k=>k.startsWith('data-checkpoints/v1/tmdb-season-recovery/'))).toBe(true)
+  },30000)
+  it('rejects changed input hashes, changed scope and identity loss despite count growth',()=>{
+    const before={scopeHash:'a',available:1,requested:3,pending:2,hashes:Object.fromEntries(SEASON_RECOVERY_FILES.map(p=>[p,'a']))}
+    const after={...before,available:2,pending:1,hashes:{...before.hashes}}
+    const progress={passed:true,lost:0,before:1,after:2,added:1}
+    expect(()=>verifyHandoffProgress(before,after,progress)).not.toThrow()
+    expect(()=>verifyHandoffProgress(before,{...after,scopeHash:'b'},progress)).toThrow('HANDOFF_SCOPE_CHANGED')
+    expect(()=>verifyHandoffProgress(before,{...after,hashes:{...after.hashes,'catalog.json':'b'}},progress)).toThrow('HANDOFF_INPUT_CHANGED')
+    expect(()=>verifyHandoffProgress(before,after,{...progress,lost:1})).toThrow('HANDOFF_PROGRESS_REJECTED')
+  })
+  it('requires explicit main-only trigger and a separate runner for resume',async()=>{
+    const workflow=await readFile('.github/workflows/isolated-tmdb-season-handoff.yml','utf8')
+    expect(workflow).toContain("github.ref == 'refs/heads/main'")
+    expect(workflow).toContain('[isolated-season-handoff-once]')
+    expect(workflow).toContain('needs: seed')
+    expect(workflow).toContain('needs.seed.outputs.sha256')
+    expect(workflow.match(/runs-on: ubuntu-latest/g)).toHaveLength(2)
+    expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|firebase deploy/)
+  })
 })
