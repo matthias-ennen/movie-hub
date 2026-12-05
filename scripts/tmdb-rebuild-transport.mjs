@@ -1,7 +1,6 @@
 /** AP00. Dedicated read-only transport for a cold-start generator subprocess. */
 import {writeFileSync} from 'node:fs'
 import {resolve} from 'node:path'
-import {pathToFileURL} from 'node:url'
 
 export const TMDB_REBUILD_STAGE_LIMITS=Object.freeze({
   catalog:5000,search:10000,series:1200,
@@ -15,7 +14,7 @@ export function createRebuildTransport({stage,request=fetch,paceMs=100,sleep=ms=
     summary:()=>({stage,requests:calls,limit,stopped}),
     fetch:async(input,init={})=>{
       const url=new URL(typeof input==='string'||input instanceof URL?input:input?.url)
-      const method=String(init.method||'GET').toUpperCase()
+      const method=String(init.method||input?.method||'GET').toUpperCase()
       if(url.origin!=='https://api.themoviedb.org'||!url.pathname.startsWith('/3/')||url.username||url.password||method!=='GET'){
         stopped='TMDB_REBUILD_DESTINATION_BLOCKED';throw fail(stopped)
       }
@@ -30,7 +29,7 @@ export function createRebuildTransport({stage,request=fetch,paceMs=100,sleep=ms=
       })
       queue=permit.catch(()=>{})
       await permit
-      const response=await request(input,{...init,redirect:'error',signal:init.signal||AbortSignal.timeout(30000)})
+      const response=await request(input,{...init,method:'GET',redirect:'error',signal:init.signal||AbortSignal.timeout(30000)})
       if([401,403,429].includes(response.status))stopped='TMDB_REBUILD_HTTP_'+response.status
       return response
     }
