@@ -11,6 +11,8 @@ import {
   validateArchiveListing,
 } from '../scripts/durable-data-checkpoint.mjs'
 
+import {stageSeasonRecovery,restoreSeasonRecovery,SEASON_RECOVERY_PATH,validateSeasonRecoveryDirectory} from '../scripts/tmdb-season-recovery-bundle.mjs'
+
 const directories = []
 async function workspace() {
   const root = await mkdtemp(join(tmpdir(), 'movie-hub-checkpoint-test-'))
@@ -262,4 +264,65 @@ describe('durable checkpoint', () => {
     expect(workflow).toContain("env.DATA_CHECKPOINT_BUCKET != ''")
     expect(workflow).toContain("env.DATA_CHECKPOINT_ENABLED == 'true'")
   })
+})
+
+async function seasonSource(root){
+  const generatedAt='2026-12-05T11:00:00.000Z'
+  const title={type:'series',tmdbId:257,id:'tmdb-series-257',title:'Fixture',numberOfSeasons:3}
+  await put(root,'public/catalog.json',{source:'tmdb',country:'DE',generatedAt,titles:[title],rowDefinitions:[{id:'row',ids:[title.id]}]})
+  await put(root,'public/search-index.json',{kind:'search-index',version:1,source:'tmdb',country:'DE',generatedAt,count:1,entries:[title]})
+  for(const [directory,bucketCount,kind] of [['search-details',64,'search-detail'],['series-details',256,'series-season']]){
+    const shards=[]
+    for(let i=0;i<bucketCount;i++){
+      const bucket=i.toString(16).padStart(2,'0')
+      const entries=i===1?(directory==='search-details'?[title]:[{seriesTmdbId:257,seasonNumber:1,episodes:[]}]):[]
+      shards.push({bucket,count:entries.length})
+      await put(root,'public/'+directory+'/'+bucket+'.json',{kind:kind+'-shard',version:1,bucket,generatedAt,entries})
+    }
+    await put(root,'public/'+directory+'/manifest.json',{kind:kind+'-manifest',version:1,bucketCount,generatedAt,shards,
+      ...(directory==='search-details'?{count:1}:{availableSeasonCount:1,requestedSeasonCount:3,pendingSeasonCount:2})})
+  }
+}
+describe('isolated TMDB season recovery archive',()=>{
+  it('round-trips an exact continuation scope via a separate CAS-protected checkpoint and a new workspace',async()=>{
+    const source=await workspace(),target=await workspace(),bucket=fakeBucket()
+    await seasonSource(source)
+    const receipt=await stageSeasonRecovery({sourcePublic:join(source,'public'),checkpointRoot:source})
+    expect(receipt).toMatchObject({available:1,requested:3,pending:2,publicationAuthorized:false})
+    const pointer=await uploadCheckpoint({root:source,group:'tmdb-season-recovery',bucket,expectedGeneration:'0'})
+    expect(pointer.group).toBe('tmdb-season-recovery')
+    expect([...bucket.objects.keys()].every(k=>k.startsWith('data-checkpoints/v1/tmdb-season-recovery/'))).toBe(true)
+    await rm(join(source,'public'),{recursive:true})
+    await rm(join(source,SEASON_RECOVERY_PATH),{recursive:true})
+    const observed=await downloadCheckpoint({root:target,group:'tmdb-season-recovery',bucket,requirePresent:true})
+    expect(observed.sha256).toBe(pointer.sha256)
+    expect(await restoreSeasonRecovery({checkpointRoot:target,targetPublic:join(target,'public')})).toEqual(receipt)
+    expect(JSON.parse(await readFile(join(target,'public/series-details/01.json'),'utf8')).entries).toEqual([{seriesTmdbId:257,seasonNumber:1,episodes:[]}])
+    await expect(downloadCheckpoint({root:target,group:'tmdb-season-recovery',bucket})).rejects.toThrow('destination already exists')
+    await expect(restoreSeasonRecovery({checkpointRoot:target,targetPublic:join(target,'public')})).rejects.toThrow('SEASON_RECOVERY_DESTINATION_EXISTS')
+  },30000)
+  it('rejects altered but structurally valid saved data before restoring or uploading',async()=>{
+    const source=await workspace(),target=await workspace(),bucket=fakeBucket()
+    await seasonSource(source)
+    await stageSeasonRecovery({sourcePublic:join(source,'public'),checkpointRoot:source})
+    const path=join(source,SEASON_RECOVERY_PATH,'catalog.json')
+    const catalog=JSON.parse(await readFile(path,'utf8'))
+    catalog.titles[0].title='Changed after staging'
+    await writeFile(path,JSON.stringify(catalog))
+    await expect(validateSeasonRecoveryDirectory(join(source,SEASON_RECOVERY_PATH))).rejects.toThrow('HASH_MISMATCH')
+    await expect(uploadCheckpoint({root:source,group:'tmdb-season-recovery',bucket,expectedGeneration:'0'})).rejects.toThrow('HASH_MISMATCH')
+    expect(bucket.objects.size).toBe(0)
+    await expect(restoreSeasonRecovery({checkpointRoot:source,targetPublic:join(target,'public')})).rejects.toThrow('HASH_MISMATCH')
+  },30000)
+  it('rejects a changed season scope and missing shards instead of treating them as empty',async()=>{
+    const source=await workspace()
+    await seasonSource(source)
+    const path=join(source,'public/series-details/manifest.json')
+    const manifest=JSON.parse(await readFile(path,'utf8'))
+    await writeFile(path,JSON.stringify({...manifest,requestedSeasonCount:4,pendingSeasonCount:3}))
+    await expect(stageSeasonRecovery({sourcePublic:join(source,'public'),checkpointRoot:source})).rejects.toThrow('SEASON_RECOVERY_SEASON_SCOPE')
+    await writeFile(path,JSON.stringify(manifest))
+    await rm(join(source,'public/series-details/02.json'))
+    await expect(stageSeasonRecovery({sourcePublic:join(source,'public'),checkpointRoot:source})).rejects.toMatchObject({code:'ENOENT'})
+  },30000)
 })
