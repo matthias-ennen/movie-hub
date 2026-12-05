@@ -118,12 +118,43 @@ async function verifyShards(root,directory,kind,expected,generatedAt){
   requireCondition(total===manifest[expected]&&total>0,'REBUILD_SHARD_TOTAL_INVALID')
   return manifest
 }
+// Validate persisted season identities, not just totals, before a second pass.
+async function readSeasonSnapshot(root,started,now){
+  const directory='series-details'
+  const manifest=await json(root,'public/'+directory+'/manifest.json')
+  requireCondition(fresh(manifest.generatedAt,started,now),'REBUILD_SERIES_NOT_FRESH')
+  await verifyShards(root,directory,'series-season-manifest','availableSeasonCount',manifest.generatedAt)
+  const keys=new Set()
+  for(const entry of manifest.shards){
+    const shard=await json(root,'public/'+directory+'/'+entry.bucket+'.json')
+    requireCondition(shard.kind==='series-season-shard'&&shard.version===manifest.version,'REBUILD_SERIES_SHARD_SCHEMA_INVALID')
+    for(const season of shard.entries){
+      requireCondition(Number.isSafeInteger(season.seriesTmdbId)&&season.seriesTmdbId>0&&
+        Number.isSafeInteger(season.seasonNumber)&&season.seasonNumber>=0,'REBUILD_SERIES_IDENTITY_INVALID')
+      const key=season.seriesTmdbId+':'+season.seasonNumber
+      requireCondition(!keys.has(key),'REBUILD_SERIES_DUPLICATE_IDENTITY')
+      keys.add(key)
+    }
+  }
+  requireCondition(keys.size===manifest.availableSeasonCount&&count(manifest.requestedSeasonCount)&&count(manifest.pendingSeasonCount)&&
+    manifest.availableSeasonCount+manifest.pendingSeasonCount===manifest.requestedSeasonCount&&
+    count(manifest.failedCount)&&count(manifest.aliasFailedCount),'REBUILD_SERIES_TOTAL_INVALID')
+  return {keys,manifest}
+}
+export function compareSeasonProgress(before,after){
+  requireCondition(before.manifest.requestedSeasonCount===after.manifest.requestedSeasonCount,'REBUILD_SERIES_SCOPE_CHANGED')
+  const lost=[...before.keys].filter(key=>!after.keys.has(key)).length
+  const added=[...after.keys].filter(key=>!before.keys.has(key)).length
+  return {before:before.keys.size,after:after.keys.size,added,lost,
+    requested:after.manifest.requestedSeasonCount,pending:after.manifest.pendingSeasonCount,
+    passed:lost===0&&(before.manifest.pendingSeasonCount===0||added>0)}
+}
 export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage,mode='base'}={}){
   const result={kind:'moviehub-isolated-tmdb-cold-rebuild',version:1,mode,stages:{},passed:false,
     checkpointWrites:0,publicationAuthorized:false,seasonCoverageComplete:false,fullMetadataCoverage:false}
   let root
   try{
-    requireCondition(['base','catalog-search'].includes(mode),'REBUILD_MODE_INVALID')
+    requireCondition(['base','catalog-search','season-resume'].includes(mode),'REBUILD_MODE_INVALID')
     requireCondition(restoreState==='restored'&&Number.isFinite(Date.parse(restoreSavedAt))&&Date.parse(restoreSavedAt)<=clock(),'REBUILD_RESTORE_UNVERIFIED')
     const reference=validateTmdbBaselineReference(await json(checkout,TMDB_REFERENCE_PATH))
     requireCondition(Date.parse(reference.capturedAt)<=Date.parse(restoreSavedAt)+60000,'REBUILD_REFERENCE_TIME_INVALID')
@@ -157,6 +188,27 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
       result.series={status:'not-run',reason:'CATALOG_COMPARISON_ONLY'}
       result.passed=true
       return result
+    }
+    if(mode==='season-resume'){
+      const before=await readSeasonSnapshot(root,started,clock())
+      // Remove only the previous temporary transport receipt. The validated
+      // season output stays in place for the next original generator process.
+      if(before.manifest.pendingSeasonCount>0){
+        await rm(join(root,'artifacts/tmdb-rebuild-transport-series.json'))
+        let ok=true
+        try{await runStage(root,'series',token)}catch{ok=false}
+        let transport
+        try{transport=await json(root,'artifacts/tmdb-rebuild-transport-series.json')}catch{}
+        const valid=transport?.stage==='series'&&transport.limit===TMDB_REBUILD_STAGE_LIMITS.series&&
+          count(transport.requests)&&transport.requests>0&&transport.requests<=transport.limit&&transport.stopped===null
+        result.stages.seriesResume={completed:ok&&valid,requests:count(transport?.requests)?transport.requests:null,limit:TMDB_REBUILD_STAGE_LIMITS.series}
+        requireCondition(ok&&valid,'REBUILD_SERIES_RESUME_INCOMPLETE')
+        const after=await readSeasonSnapshot(root,started,clock())
+        result.seasonResume=compareSeasonProgress(before,after)
+        requireCondition(result.seasonResume.passed,'REBUILD_SERIES_RESUME_NO_PROGRESS_OR_LOSS')
+      }else{
+        result.seasonResume={status:'not-needed',pending:0,passed:true}
+      }
     }
     const manifest=await json(root,'public/series-details/manifest.json')
     requireCondition(fresh(manifest.generatedAt,started,clock()),'REBUILD_SERIES_NOT_FRESH')
