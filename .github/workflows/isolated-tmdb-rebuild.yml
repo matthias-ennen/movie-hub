@@ -1,0 +1,50 @@
+name: Isolated TMDB cold rebuild (no publication)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/isolated-tmdb-rebuild.yml
+permissions:
+  contents: read
+jobs:
+  rebuild:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-tmdb-rebuild-once]'))) }}
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+      DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Require existing private checkpoint
+        run: |
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test "$DATA_CHECKPOINT_BUCKET" = movie-hub-62459-nightly-checkpoints
+      - name: Authenticate to existing private checkpoint
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Restore historical TMDB checkpoint (read only)
+        id: restore
+        run: node scripts/durable-data-checkpoint.mjs restore tmdb
+      - name: Generate fresh TMDB catalog, search and season shards (isolated)
+        env:
+          REBUILD_RESTORE_STATE: ${{ steps.restore.outputs.restore_state }}
+          REBUILD_RESTORE_SAVED_AT: ${{ steps.restore.outputs.restore_saved_at }}
+          TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
+        run: node scripts/run-isolated-tmdb-rebuild.mjs
