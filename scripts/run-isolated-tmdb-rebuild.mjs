@@ -118,11 +118,12 @@ async function verifyShards(root,directory,kind,expected,generatedAt){
   requireCondition(total===manifest[expected]&&total>0,'REBUILD_SHARD_TOTAL_INVALID')
   return manifest
 }
-export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage}={}){
-  const result={kind:'moviehub-isolated-tmdb-cold-rebuild',version:1,stages:{},passed:false,
+export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage,mode='base'}={}){
+  const result={kind:'moviehub-isolated-tmdb-cold-rebuild',version:1,mode,stages:{},passed:false,
     checkpointWrites:0,publicationAuthorized:false,seasonCoverageComplete:false,fullMetadataCoverage:false}
   let root
   try{
+    requireCondition(['base','catalog-search'].includes(mode),'REBUILD_MODE_INVALID')
     requireCondition(restoreState==='restored'&&Number.isFinite(Date.parse(restoreSavedAt))&&Date.parse(restoreSavedAt)<=clock(),'REBUILD_RESTORE_UNVERIFIED')
     const reference=validateTmdbBaselineReference(await json(checkout,TMDB_REFERENCE_PATH))
     requireCondition(Date.parse(reference.capturedAt)<=Date.parse(restoreSavedAt)+60000,'REBUILD_REFERENCE_TIME_INVALID')
@@ -134,7 +135,7 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
     await mkdir(join(root,'public'),{recursive:true})
     await writeFile(join(root,'artifacts/workflow-baseline/search-index.json'),JSON.stringify(reference.searchIndex),{flag:'wx',mode:0o600})
     const started=clock()
-    for(const stage of Object.keys(stages)){
+    for(const stage of (mode==='catalog-search'?['catalog','search']:Object.keys(stages))){
       let ok=true
       try{await runStage(root,stage,token)}catch{ok=false}
       let transport
@@ -151,6 +152,11 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
         const manifest=await verifyShards(root,'search-details','search-detail-manifest','count',index.generatedAt)
         result.search.detailEntries=manifest.count
       }
+    }
+    if(mode==='catalog-search'){
+      result.series={status:'not-run',reason:'CATALOG_COMPARISON_ONLY'}
+      result.passed=true
+      return result
     }
     const manifest=await json(root,'public/series-details/manifest.json')
     requireCondition(fresh(manifest.generatedAt,started,clock()),'REBUILD_SERIES_NOT_FRESH')
@@ -170,7 +176,7 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   try{
     const report=await runIsolatedTmdbRebuild({token:process.env.TMDB_API_READ_TOKEN,
-      restoreState:process.env.REBUILD_RESTORE_STATE,restoreSavedAt:process.env.REBUILD_RESTORE_SAVED_AT})
+      restoreState:process.env.REBUILD_RESTORE_STATE,restoreSavedAt:process.env.REBUILD_RESTORE_SAVED_AT,mode:process.env.ISOLATED_TMDB_REBUILD_MODE||'base'})
     console.log(JSON.stringify(report))
     if(!report.passed)process.exitCode=1
   }catch{console.error('ISOLATED_TMDB_REBUILD_FAILED');process.exitCode=1}
