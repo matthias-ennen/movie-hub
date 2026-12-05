@@ -67,15 +67,50 @@ export async function runSeasonHandoff({phase,bucket,checkout=checkoutDefault,to
     return {passed:true,phase,publicationAuthorized:false,isolatedCheckpointWrites:1,sha256:saved.sha256,requests:transport.requests,progress,...summary(next)}
   }finally{await rm(root,{recursive:true,force:true})}
 }
+// A continuation is explicit and bounded; each section commits and verifies
+// its own private generation. A failed later section never resets earlier work.
+export function continuationOptions({event,expectedSha256,sections,commitMessage}={}){
+  if(event==='push'){
+    const matches=[...String(commitMessage||'').matchAll(/\[isolated-season-continue-once:([a-f0-9]{64})\]/g)]
+    ensure(matches.length===1,'HANDOFF_CONTINUE_MARKER_INVALID')
+    return {expectedSha256:matches[0][1],sections:3}
+  }
+  ensure(event==='workflow_dispatch'&&shaOK(expectedSha256)&&/^[123]$/.test(String(sections)),'HANDOFF_CONTINUE_OPTIONS_INVALID')
+  return {expectedSha256,sections:Number(sections)}
+}
+export async function runSeasonContinuation({sections,expectedSha256,runSection=runSeasonHandoff,onSection=()=>{},...options}={}){
+  ensure(Number.isSafeInteger(sections)&&sections>=1&&sections<=3&&shaOK(expectedSha256),'HANDOFF_CONTINUE_OPTIONS_INVALID')
+  const reports=[]
+  let current=expectedSha256
+  for(let i=0;i<sections;i++){
+    const report=await runSection({...options,phase:'resume',expectedSha256:current})
+    ensure(report.passed===true&&shaOK(report.sha256)&&report.sha256!==current&&report.publicationAuthorized===false&&
+      report.isolatedCheckpointWrites===1&&report.progress?.lost===0&&report.progress?.passed===true&&
+      Number.isSafeInteger(report.pending)&&report.pending>=0,'HANDOFF_CONTINUE_SECTION_INVALID')
+    reports.push(report)
+    current=report.sha256
+    await onSection({section:i+1,...report})
+    if(report.pending===0)break
+  }
+  const last=reports.at(-1)
+  return {passed:true,phase:'continue',publicationAuthorized:false,isolatedCheckpointWrites:reports.length,
+    sections:reports.length,sha256:current,available:last.available,requested:last.requested,pending:last.pending,
+    added:reports.reduce((sum,r)=>sum+r.progress.added,0),lost:0,requests:reports.reduce((sum,r)=>sum+r.requests,0)}
+}
 async function main(){
   ensure(process.env.DATA_CHECKPOINT_ENABLED==='true'&&process.env.DATA_CHECKPOINT_BUCKET==='movie-hub-62459-nightly-checkpoints','HANDOFF_BUCKET_INVALID')
   ensure(process.env.GITHUB_REF==='refs/heads/main'&&process.env.ISOLATED_SEASON_HANDOFF==='true','HANDOFF_EXECUTION_NOT_AUTHORIZED')
   const [{applicationDefault,initializeApp,deleteApp},{getStorage}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/storage')])
   const app=initializeApp({credential:applicationDefault(),projectId:'movie-hub-62459'},'isolated-season-handoff')
   try{
-    const report=await runSeasonHandoff({phase:process.argv[2],bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),
+    const options={bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),
       token:process.env.TMDB_API_READ_TOKEN,restoreState:process.env.REBUILD_RESTORE_STATE,restoreSavedAt:process.env.REBUILD_RESTORE_SAVED_AT,
-      expectedSha256:process.env.HANDOFF_EXPECTED_SHA256})
+      expectedSha256:process.env.HANDOFF_EXPECTED_SHA256}
+    const report=process.argv[2]==='continue'
+      ? await runSeasonContinuation({...options,...continuationOptions({event:process.env.GITHUB_EVENT_NAME,
+        expectedSha256:process.env.HANDOFF_EXPECTED_SHA256,sections:process.env.HANDOFF_SECTIONS,commitMessage:process.env.HANDOFF_COMMIT_MESSAGE}),
+        onSection:section=>console.log(JSON.stringify({kind:'moviehub-season-continuation-section',...section}))})
+      : await runSeasonHandoff({...options,phase:process.argv[2]})
     console.log(JSON.stringify(report))
     if(process.env.GITHUB_OUTPUT)await appendFile(process.env.GITHUB_OUTPUT,'sha256='+report.sha256+'\n')
   }finally{await deleteApp(app)}
