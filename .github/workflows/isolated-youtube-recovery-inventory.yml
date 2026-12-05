@@ -1,0 +1,43 @@
+name: Isolated YouTube recovery inventory (zero API calls)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/isolated-youtube-recovery-inventory.yml
+permissions:
+  contents: read
+concurrency:
+  group: firebase-production
+  cancel-in-progress: false
+jobs:
+  inventory:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-youtube-inventory-once]'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      DATA_CHECKPOINT_BUCKET: movie-hub-62459-nightly-checkpoints
+      GOOGLE_CLOUD_PROJECT: movie-hub-62459
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Restore existing protected candidate checkpoint (read only)
+        run: node scripts/youtube-g2-durable-candidate-checkpoint.mjs read
+      - name: Report aggregate inventory only without TMDB or YouTube API calls
+        run: node scripts/youtube-recovery-inventory.mjs
+      - name: Remove private candidate data
+        if: always()
+        run: rm -f artifacts/youtube-g2/trusted-known-candidates/candidates.json

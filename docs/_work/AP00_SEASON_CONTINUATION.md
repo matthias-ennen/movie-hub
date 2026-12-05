@@ -6,22 +6,21 @@ This record documents verified progress and the next explicitly requested bounde
 
 | Field | Value |
 |---|---|
-| Run | [47552444817](https://github.com/matthias-ennen/movie-hub/actions/runs/47552444817) |
-| Verified at (UTC) | 2026-12-05 18:19:04 |
+| Run | [47559069355](https://github.com/matthias-ennen/movie-hub/actions/runs/47559069355) |
+| Verified at (UTC) | 2026-12-05 19:25:51 |
 | Scope | 8,215 seasons |
-| Available | 6,600 |
-| Pending | 1,615 |
-| Added in run | 1,800 |
+| Available | 8,215 |
+| Pending | 0 |
+| Added in run | 1,615 |
 | Lost | 0 |
 | Private checkpoint writes / readbacks | 3 / 3 |
-| SHA-256 | `5597b2df2ba63b5e443893e00b4423d06697ffca5733efae495b9e5d7e4cfa65` |
+| SHA-256 | `12fec39208a7ae01d218aefce6f76a9aa8b5e0f721cf19aec08487ff600ce542` |
 
-## Next requested continuation
+## Completion
 
-- Start from the exact verified SHA above.
-- At most three sections, 600 standard season requests and 1,200 hard HTTP requests per section.
-- Expected result if all sections succeed: 8,215 / 8,215; 0 pending (completion of the frozen isolated season scope, not full production metadata coverage).
-- No catalog or search regeneration, no publication, no permission change.
+The frozen isolated season scope is complete: 8,215 / 8,215; zero pending and zero lost identities. Across the two-runner handoff and four continuation runs, all 14 private checkpoint generations were committed and read back successfully. The final archive validates the exact catalog/search scope, all 64 search-detail and 256 season shards, counts and per-file hashes.
+
+No further season continuation is requested. Preserve this checkpoint as AP00 evidence. This does not authorize publication, assert current production metadata completeness, or close the source-wide reference run. Repeated nonfatal MaxListenersExceededWarning remains a maintenance item.
 
 ## Execution
 
