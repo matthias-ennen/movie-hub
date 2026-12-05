@@ -86,7 +86,10 @@ export async function runSeasonContinuation({sections,expectedSha256,runSection=
     const report=await runSection({...options,phase:'resume',expectedSha256:current})
     ensure(report.passed===true&&shaOK(report.sha256)&&report.sha256!==current&&report.publicationAuthorized===false&&
       report.isolatedCheckpointWrites===1&&report.progress?.lost===0&&report.progress?.passed===true&&
-      Number.isSafeInteger(report.pending)&&report.pending>=0,'HANDOFF_CONTINUE_SECTION_INVALID')
+      Number.isSafeInteger(report.pending)&&report.pending>=0&&Number.isSafeInteger(report.available)&&
+      Number.isSafeInteger(report.requested)&&report.available+report.pending===report.requested&&
+      Number.isSafeInteger(report.requests)&&report.requests>0&&report.requests<=TMDB_REBUILD_STAGE_LIMITS.series&&
+      Number.isSafeInteger(report.progress.added)&&report.progress.added>0,'HANDOFF_CONTINUE_SECTION_INVALID')
     reports.push(report)
     current=report.sha256
     await onSection({section:i+1,...report})
