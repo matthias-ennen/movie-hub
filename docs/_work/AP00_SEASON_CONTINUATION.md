@@ -6,21 +6,21 @@ This record documents verified progress and the next explicitly requested bounde
 
 | Field | Value |
 |---|---|
-| Run | [47544248076](https://github.com/matthias-ennen/movie-hub/actions/runs/47544248076) |
-| Verified at (UTC) | 2026-12-05 16:54:16 |
+| Run | [47548874509](https://github.com/matthias-ennen/movie-hub/actions/runs/47548874509) |
+| Verified at (UTC) | 2026-12-05 17:42:00 |
 | Scope | 8,215 seasons |
-| Available | 3,000 |
-| Pending | 5,215 |
+| Available | 4,800 |
+| Pending | 3,415 |
 | Added in run | 1,800 |
 | Lost | 0 |
 | Private checkpoint writes / readbacks | 3 / 3 |
-| SHA-256 | `a43fa3cc12f9d003edd9323b61df20a5cbf19e22d444eaa7043fcc2a58c8712e` |
+| SHA-256 | `eb0ab0a410c0b7554ca581f826b8bb20f012618a8a91059304fbbb1e8fe1d119` |
 
 ## Next requested continuation
 
 - Start from the exact verified SHA above.
 - At most three sections, 600 standard season requests and 1,200 hard HTTP requests per section.
-- Expected result if all sections succeed: 4,800 / 8,215; 3,415 pending.
+- Expected result if all sections succeed: 6,600 / 8,215; 1,615 pending.
 - No catalog or search regeneration, no publication, no permission change.
 
 ## Execution
