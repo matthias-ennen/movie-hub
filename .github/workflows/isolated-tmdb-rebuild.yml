@@ -1,6 +1,12 @@
 name: Isolated TMDB cold rebuild (no publication)
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_mode:
+        description: 'Base rebuild or focused catalog/search comparison'
+        type: choice
+        default: base
+        options: [base, catalog-search]
   push:
     branches: [main]
     paths:
@@ -9,7 +15,7 @@ permissions:
   contents: read
 jobs:
   rebuild:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-tmdb-rebuild-once]'))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-tmdb-rebuild-once]') || contains(github.event.head_commit.message, '[isolated-tmdb-catalog-recheck-once]')))) }}
     concurrency:
       group: firebase-production
       cancel-in-progress: false
@@ -42,8 +48,9 @@ jobs:
       - name: Restore historical TMDB checkpoint (read only)
         id: restore
         run: node scripts/durable-data-checkpoint.mjs restore tmdb
-      - name: Generate fresh TMDB catalog, search and season shards (isolated)
+      - name: Generate fresh TMDB catalog and search, optionally season shards (isolated)
         env:
+          ISOLATED_TMDB_REBUILD_MODE: ${{ (inputs.rebuild_mode == 'catalog-search' || contains(github.event.head_commit.message, '[isolated-tmdb-catalog-recheck-once]')) && 'catalog-search' || 'base' }}
           REBUILD_RESTORE_STATE: ${{ steps.restore.outputs.restore_state }}
           REBUILD_RESTORE_SAVED_AT: ${{ steps.restore.outputs.restore_saved_at }}
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}

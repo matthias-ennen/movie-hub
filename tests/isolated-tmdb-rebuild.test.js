@@ -85,6 +85,20 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     expect(()=>compareRebuiltCatalog({catalog:old},{...current,rowDefinitions:[{id:'home',ids:['missing']}]},{entries:[movie(1)]})).toThrow('REBUILD_CATALOG_REFERENCE_INVALID')
     expect(()=>compareRebuiltCatalog({catalog:old},current,{entries:[movie(1),movie(1)]})).toThrow('REBUILD_CATALOG_IDENTITIES_INVALID')
   })
+  it('runs only catalog and search in focused comparison mode and retains the detail checks',()=>fixture(async f=>{
+    const report=await runIsolatedTmdbRebuild({...f.options,mode:'catalog-search'})
+    expect(report).toMatchObject({passed:true,mode:'catalog-search',publicationAuthorized:false,checkpointWrites:0,
+      seasonCoverageComplete:false,fullMetadataCoverage:false,search:{detailEntries:1,scans:155},
+      catalogComparison:{titles:{before:1,after:1,retained:1,removed:0,added:0}},
+      series:{status:'not-run',reason:'CATALOG_COMPARISON_ONLY'}})
+    expect(f.calls).toEqual(['catalog','search'])
+    expect(report.stages.series).toBeUndefined()
+    await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
+  }))
+  it('rejects unknown modes before any generator runs',()=>fixture(async f=>{
+    expect(await runIsolatedTmdbRebuild({...f.options,mode:'unknown'})).toMatchObject({passed:false,stopReason:'REBUILD_MODE_INVALID'})
+    expect(f.calls).toEqual([])
+  }))
   it('blocks unverified restore before any generator',()=>fixture(async f=>{
     expect(await runIsolatedTmdbRebuild({...f.options,restoreState:'missing'})).toMatchObject({passed:false,stopReason:'REBUILD_RESTORE_UNVERIFIED'})
     expect(f.calls).toEqual([])
@@ -122,6 +136,8 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     const workflow=await readFile('.github/workflows/isolated-tmdb-rebuild.yml','utf8')
     expect(workflow).toContain("github.ref == 'refs/heads/main'")
     expect(workflow).toContain('durable-data-checkpoint.mjs restore tmdb')
+    expect(workflow).toContain('[isolated-tmdb-catalog-recheck-once]')
+    expect(workflow).toContain('ISOLATED_TMDB_REBUILD_MODE')
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|durable-data-checkpoint\.mjs upload/)
   })
 })
