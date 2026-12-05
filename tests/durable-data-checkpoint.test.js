@@ -13,7 +13,7 @@ import {
 
 import {stageSeasonRecovery,restoreSeasonRecovery,SEASON_RECOVERY_PATH,validateSeasonRecoveryDirectory} from '../scripts/tmdb-season-recovery-bundle.mjs'
 
-import {runSeasonHandoff,verifyHandoffProgress} from '../scripts/run-isolated-season-handoff.mjs'
+import {runSeasonHandoff,verifyHandoffProgress,runSeasonContinuation,continuationOptions} from '../scripts/run-isolated-season-handoff.mjs'
 import {TMDB_REBUILD_STAGE_LIMITS} from '../scripts/tmdb-rebuild-transport.mjs'
 import {SEASON_RECOVERY_FILES} from '../scripts/tmdb-season-recovery-bundle.mjs'
 
@@ -385,5 +385,60 @@ describe('AP00 separate runner handoff',()=>{
     expect(workflow).toContain('needs.seed.outputs.sha256')
     expect(workflow.match(/runs-on: ubuntu-latest/g)).toHaveLength(2)
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|firebase deploy/)
+  })
+})
+
+describe('AP00 explicit bounded season continuation',()=>{
+  const initial='a'.repeat(64),next='b'.repeat(64),final='c'.repeat(64)
+  const section=(sha,before,after,requested=3)=>({
+    passed:true,phase:'resume',sha256:sha,publicationAuthorized:false,isolatedCheckpointWrites:1,
+    available:after,requested,pending:requested-after,requests:1,
+    progress:{before,after,added:after-before,lost:0,passed:true}
+  })
+  it('accepts only exact push markers or bounded manual inputs',()=>{
+    expect(continuationOptions({event:'push',commitMessage:'AP00 [isolated-season-continue-once:'+initial+']'})).toEqual({expectedSha256:initial,sections:3})
+    expect(continuationOptions({event:'workflow_dispatch',expectedSha256:initial,sections:'2'})).toEqual({expectedSha256:initial,sections:2})
+    for(const options of [
+      {event:'schedule',expectedSha256:initial,sections:1},
+      {event:'workflow_dispatch',expectedSha256:initial,sections:4},
+      {event:'workflow_dispatch',expectedSha256:'latest',sections:1},
+      {event:'push',commitMessage:'[isolated-season-continue-once:latest]'},
+      {event:'push',commitMessage:'[isolated-season-continue-once:'+initial+'] [isolated-season-continue-once:'+next+']'},
+    ])expect(()=>continuationOptions(options)).toThrow()
+  })
+  it('chains exact verified hashes and stops early on complete coverage',async()=>{
+    const calls=[],reports=[]
+    const result=await runSeasonContinuation({sections:3,expectedSha256:initial,onSection:r=>reports.push(r),
+      runSection:async({phase,expectedSha256})=>{
+        expect(phase).toBe('resume');calls.push(expectedSha256)
+        return calls.length===1?section(next,1,2):section(final,2,3)
+      }})
+    expect(calls).toEqual([initial,next])
+    expect(reports.map(r=>r.section)).toEqual([1,2])
+    expect(result).toMatchObject({passed:true,sections:2,sha256:final,available:3,pending:0,added:2,lost:0,requests:2,isolatedCheckpointWrites:2,publicationAuthorized:false})
+  })
+  it('stops at a failed section without starting another or losing the previous receipt',async()=>{
+    const calls=[],reports=[]
+    await expect(runSeasonContinuation({sections:3,expectedSha256:initial,onSection:r=>reports.push(r),
+      runSection:async({expectedSha256})=>{
+        calls.push(expectedSha256)
+        if(calls.length===1)return section(next,1,2,5)
+        throw Error('TMDB request stopped')
+      }})).rejects.toThrow('TMDB request stopped')
+    expect(calls).toEqual([initial,next])
+    expect(reports).toHaveLength(1)
+    expect(reports[0].sha256).toBe(next)
+  })
+  it('rejects a malformed section receipt and an unbounded run',async()=>{
+    await expect(runSeasonContinuation({sections:4,expectedSha256:initial})).rejects.toThrow('HANDOFF_CONTINUE_OPTIONS_INVALID')
+    await expect(runSeasonContinuation({sections:1,expectedSha256:initial,runSection:async()=>({...section(next,1,2),requests:1201})})).rejects.toThrow('HANDOFF_CONTINUE_SECTION_INVALID')
+  })
+  it('keeps continuation main-only, manual or explicit marker, and separate from publication',async()=>{
+    const workflow=await readFile('.github/workflows/isolated-tmdb-season-continue.yml','utf8')
+    expect(workflow).toContain("github.ref == 'refs/heads/main'")
+    expect(workflow).toContain('[isolated-season-continue-once:')
+    expect(workflow).toContain('inputs.expected_sha256')
+    expect(workflow).toContain('run-isolated-season-handoff.mjs continue')
+    expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|firebase deploy|restore tmdb/)
   })
 })
