@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from 'vitest'
 import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
-import {runIsolatedTmdbRebuild,rebuildChildEnvironment,reviewGeneratedSearch} from '../scripts/run-isolated-tmdb-rebuild.mjs'
+import {runIsolatedTmdbRebuild,rebuildChildEnvironment,reviewGeneratedSearch,compareRebuiltCatalog} from '../scripts/run-isolated-tmdb-rebuild.mjs'
 import {createRebuildTransport,TMDB_REBUILD_STAGE_LIMITS} from '../scripts/tmdb-rebuild-transport.mjs'
 import {buildSearchIndexRunReport,evaluateSearchIndexRunReport} from '../scripts/search-index-observability.mjs'
 import {TMDB_REFERENCE_PATH} from '../scripts/tmdb-baseline-reference.mjs'
@@ -10,7 +10,7 @@ import {TMDB_REFERENCE_PATH} from '../scripts/tmdb-baseline-reference.mjs'
 const now=Date.parse('2026-12-05T08:00:00Z')
 const historical='2026-12-04T13:58:41Z',fresh=new Date(now).toISOString()
 const entries=Array.from({length:2000},(_,i)=>({type:i<1000?'movie':'series',tmdbId:i+1}))
-const catalog={source:'tmdb',country:'DE',generatedAt:fresh,titles:[entries[0]],rowDefinitions:[{id:'row'}]}
+const catalog={source:'tmdb',country:'DE',generatedAt:fresh,titles:[{...entries[0],id:'tmdb-movie-1'}],rowDefinitions:[{id:'row',ids:['tmdb-movie-1']}],providerCatalogs:{}}
 const index={kind:'search-index',version:1,source:'tmdb',country:'DE',generatedAt:fresh,coverage:{mode:'provider-discover'},count:entries.length,entries}
 const reference={kind:'moviehub-tmdb-published-baseline',version:1,origin:'https://movie-hub-62459.web.app',capturedAt:historical,historicalOnly:true,publicationAuthorized:false,
   catalog:{...catalog,generatedAt:historical},searchIndex:{...index,generatedAt:historical}}
@@ -60,10 +60,31 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     const report=await runIsolatedTmdbRebuild(f.options)
     expect(report).toMatchObject({passed:true,fullMetadataCoverage:false,seasonCoverageComplete:false,checkpointWrites:0,publicationAuthorized:false,
       search:{referenceEntries:2000,searchEntries:2000,scans:155,qualityPassed:true},series:{available:1,requested:3,pending:2}})
+    expect(report.catalogComparison.titles).toEqual({before:1,after:1,retained:1,removed:0,added:0})
     expect(f.calls).toEqual(['catalog','search','series'])
     await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
     expect(JSON.parse(await readFile(join(f.checkout,TMDB_REFERENCE_PATH),'utf8'))).toEqual(reference)
   }))
+  it('distinguishes unchanged totals from title churn and compares rows and provider membership',()=>{
+    const movie=id=>({id:'m'+id,type:'movie',tmdbId:id})
+    const series=id=>({id:'s'+id,type:'series',tmdbId:id})
+    const old={titles:[movie(1),movie(2),series(1)],rowDefinitions:[{id:'home',ids:['m1','m2']},{id:'old-row',ids:['s1']}],
+      providerCatalogs:{prime:{movieIds:['m1','m2'],seriesIds:['s1']}}}
+    const current={titles:[movie(1),movie(3),series(2)],rowDefinitions:[{id:'home',ids:['m1','m3']},{id:'new-row',ids:['s2']}],
+      providerCatalogs:{prime:{movieIds:['m3'],seriesIds:['s2']}}}
+    const report=compareRebuiltCatalog({catalog:old},current,{entries:[movie(1),movie(2),movie(3),series(2)]})
+    expect(report.titles).toEqual({before:3,after:3,retained:1,removed:2,added:2})
+    expect(report.removedStillInSearch).toBe(1)
+    expect(report.removedAlsoMissingFromSearch).toBe(1)
+    expect(report.rows).toEqual([
+      {key:'home',before:2,after:2,retained:1,removed:1,added:1},
+      {key:'new-row',before:0,after:1,retained:0,removed:0,added:1},
+      {key:'old-row',before:1,after:0,retained:0,removed:1,added:0}])
+    expect(report.providers[0]).toEqual({key:'prime-movie',before:2,after:1,retained:0,removed:2,added:1})
+    expect(JSON.stringify(report)).not.toContain('"m1"')
+    expect(()=>compareRebuiltCatalog({catalog:old},{...current,rowDefinitions:[{id:'home',ids:['missing']}]},{entries:[movie(1)]})).toThrow('REBUILD_CATALOG_REFERENCE_INVALID')
+    expect(()=>compareRebuiltCatalog({catalog:old},current,{entries:[movie(1),movie(1)]})).toThrow('REBUILD_CATALOG_IDENTITIES_INVALID')
+  })
   it('blocks unverified restore before any generator',()=>fixture(async f=>{
     expect(await runIsolatedTmdbRebuild({...f.options,restoreState:'missing'})).toMatchObject({passed:false,stopReason:'REBUILD_RESTORE_UNVERIFIED'})
     expect(f.calls).toEqual([])

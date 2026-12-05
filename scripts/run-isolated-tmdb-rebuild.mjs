@@ -32,6 +32,56 @@ async function runOriginalStage(root,stage,token){
   await exec(process.execPath,['--import','./scripts/tmdb-rebuild-transport.mjs','scripts/'+settings.script],
     {cwd:root,env:rebuildChildEnvironment(stage,token),timeout:settings.timeout,maxBuffer:8*1024*1024})
 }
+// Aggregate only: no title names, provider payloads or individual TMDB IDs leave the runner.
+const identity=t=>['movie','series'].includes(t?.type)&&Number.isSafeInteger(t.tmdbId)&&t.tmdbId>0?t.type+':'+t.tmdbId:null
+function keySet(titles){
+  requireCondition(Array.isArray(titles),'REBUILD_CATALOG_IDENTITIES_INVALID')
+  const keys=titles.map(identity)
+  requireCondition(keys.every(Boolean)&&new Set(keys).size===keys.length,'REBUILD_CATALOG_IDENTITIES_INVALID')
+  return new Set(keys)
+}
+function difference(before,after){
+  const retained=[...before].filter(k=>after.has(k)).length
+  return {before:before.size,after:after.size,retained,removed:before.size-retained,added:after.size-retained}
+}
+function catalogGroups(catalog,kind){
+  const ids=new Map()
+  for(const title of catalog.titles){
+    requireCondition(typeof title.id==='string'&&title.id.length>0&&!ids.has(title.id),'REBUILD_CATALOG_ID_INVALID')
+    ids.set(title.id,identity(title))
+  }
+  const groups=new Map()
+  const add=(name,refs)=>{
+    requireCondition(typeof name==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(name)&&!groups.has(name)&&Array.isArray(refs),'REBUILD_CATALOG_GROUP_INVALID')
+    const keys=refs.map(id=>ids.get(id))
+    requireCondition(keys.every(Boolean),'REBUILD_CATALOG_REFERENCE_INVALID')
+    groups.set(name,new Set(keys))
+  }
+  if(kind==='rows'){
+    for(const row of catalog.rowDefinitions)add(row.id,row.ids)
+  }else{
+    for(const [name,provider] of Object.entries(catalog.providerCatalogs||{})){
+      add(name+'-movie',provider.movieIds)
+      add(name+'-series',provider.seriesIds)
+    }
+  }
+  return groups
+}
+function compareGroups(before,after){
+  return [...new Set([...before.keys(),...after.keys()])].sort().map(key=>({
+    key,...difference(before.get(key)||new Set(),after.get(key)||new Set())
+  }))
+}
+export function compareRebuiltCatalog(reference,catalog,index){
+  const before=keySet(reference.catalog.titles),after=keySet(catalog.titles)
+  const search=keySet(index.entries)
+  const removed=[...before].filter(k=>!after.has(k))
+  return {titles:difference(before,after),
+    removedStillInSearch:removed.filter(k=>search.has(k)).length,
+    removedAlsoMissingFromSearch:removed.filter(k=>!search.has(k)).length,
+    rows:compareGroups(catalogGroups(reference.catalog,'rows'),catalogGroups(catalog,'rows')),
+    providers:compareGroups(catalogGroups(reference.catalog,'providers'),catalogGroups(catalog,'providers'))}
+}
 export function reviewGeneratedSearch({reference,catalog,index,report,start,now}){
   validateTmdbBaselineReference(reference)
   validateTmdbBaselineReference({...reference,capturedAt:new Date(now).toISOString(),catalog,searchIndex:index})
@@ -97,6 +147,7 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
       if(stage==='search'){
         const [catalog,index,report]=await Promise.all(['public/catalog.json','public/search-index.json','artifacts/search-index-run-report.json'].map(p=>json(root,p)))
         result.search=reviewGeneratedSearch({reference,catalog,index,report,start:started,now:clock()})
+        result.catalogComparison=compareRebuiltCatalog(reference,catalog,index)
         const manifest=await verifyShards(root,'search-details','search-detail-manifest','count',index.generatedAt)
         result.search.detailEntries=manifest.count
       }
