@@ -1,0 +1,26 @@
+name: Temporary npm lock repair evidence (branch only)
+on:
+  push:
+    branches: [ap00/security-cross-spawn]
+    paths: [.github/workflows/temporary-npm-lock-evidence.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Resolve patched cross-spawn from the npm registry (no installation scripts)
+        working-directory: email-functions
+        run: |
+          npm view cross-spawn@7.1.2 version dist.integrity dist.tarball dependencies engines --json
+          npm update cross-spawn --package-lock-only --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e 'import fs from "node:fs"; const lock=JSON.parse(fs.readFileSync("package-lock.json")); console.log("RESOLVED_CROSS_SPAWN="+JSON.stringify(lock.packages["node_modules/cross-spawn"]))'
+          git diff --stat -- package-lock.json
+          git diff -- package-lock.json
