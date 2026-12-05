@@ -24,6 +24,18 @@ async function put(root,path,value){
   await mkdir(dirname(join(root,path)),{recursive:true})
   await writeFile(join(root,path),JSON.stringify(value))
 }
+async function putSeasonSnapshot(root,seasons){
+  const shards=[]
+  for(let i=0;i<256;i++){
+    const bucket=i.toString(16).padStart(2,'0')
+    const members=seasons.filter(season=>season.seriesTmdbId%256===i)
+    shards.push({bucket,count:members.length})
+    await put(root,'public/series-details/'+bucket+'.json',{kind:'series-season-shard',version:1,bucket,generatedAt:fresh,entries:members})
+  }
+  await put(root,'public/series-details/manifest.json',{kind:'series-season-manifest',version:1,generatedAt:fresh,bucketCount:256,
+    availableSeasonCount:seasons.length,requestedSeasonCount:3,pendingSeasonCount:3-seasons.length,failedCount:0,aliasFailedCount:0,shards})
+}
+const season=n=>({seriesTmdbId:1001,seasonNumber:n})
 async function fixture(fn){
   const checkout=await mkdtemp(join(tmpdir(),'tmdb-rebuild-runner-test-'))
   let workspace
@@ -95,6 +107,42 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     expect(report.stages.series).toBeUndefined()
     await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
   }))
+  it('continues season generation in the same isolated workspace and proves identity retention',()=>fixture(async f=>{
+    const runStage=async(root,stage,token)=>{
+      if(stage==='series'&&f.calls.includes('series')){
+        const before=JSON.parse(await readFile(join(root,'public/series-details/e9.json'),'utf8'))
+        expect(before.entries).toEqual([season(1)])
+        await expect(access(join(root,'artifacts/tmdb-rebuild-transport-series.json'))).rejects.toMatchObject({code:'ENOENT'})
+      }
+      await f.runStage(root,stage,token)
+      if(stage==='series')await putSeasonSnapshot(root,f.calls.filter(s=>s==='series').length===1?[season(1)]:[season(1),season(2)])
+    }
+    const report=await runIsolatedTmdbRebuild({...f.options,mode:'season-resume',runStage})
+    expect(report).toMatchObject({passed:true,checkpointWrites:0,publicationAuthorized:false,
+      seasonCoverageComplete:false,seasonResume:{before:1,after:2,added:1,lost:0,requested:3,pending:1,passed:true},
+      series:{available:2,requested:3,pending:1}})
+    expect(f.calls).toEqual(['catalog','search','series','series'])
+    await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
+  }))
+  it('rejects a second pass that increases counts while losing a previously validated season',()=>fixture(async f=>{
+    const runStage=async(root,stage,token)=>{
+      await f.runStage(root,stage,token)
+      if(stage==='series')await putSeasonSnapshot(root,f.calls.filter(s=>s==='series').length===1?[season(1)]:[season(2),season(3)])
+    }
+    const report=await runIsolatedTmdbRebuild({...f.options,mode:'season-resume',runStage})
+    expect(report).toMatchObject({passed:false,stopReason:'REBUILD_SERIES_RESUME_NO_PROGRESS_OR_LOSS',seasonResume:{before:1,after:2,added:2,lost:1,passed:false}})
+  }))
+  it('refuses to continue from a structurally corrupt season snapshot',()=>fixture(async f=>{
+    const runStage=async(root,stage,token)=>{
+      await f.runStage(root,stage,token)
+      if(stage==='series'){
+        await putSeasonSnapshot(root,[season(1)])
+        await put(root,'public/series-details/e9.json',{kind:'series-season-shard',version:1,bucket:'e9',generatedAt:fresh,entries:[{seriesTmdbId:1002,seasonNumber:1}]})
+      }
+    }
+    expect(await runIsolatedTmdbRebuild({...f.options,mode:'season-resume',runStage})).toMatchObject({passed:false,stopReason:'REBUILD_SERIES_IDENTITY_INVALID'})
+    expect(f.calls).toEqual(['catalog','search','series'])
+  }))
   it('rejects unknown modes before any generator runs',()=>fixture(async f=>{
     expect(await runIsolatedTmdbRebuild({...f.options,mode:'unknown'})).toMatchObject({passed:false,stopReason:'REBUILD_MODE_INVALID'})
     expect(f.calls).toEqual([])
@@ -137,6 +185,7 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     expect(workflow).toContain("github.ref == 'refs/heads/main'")
     expect(workflow).toContain('durable-data-checkpoint.mjs restore tmdb')
     expect(workflow).toContain('[isolated-tmdb-catalog-recheck-once]')
+    expect(workflow).toContain('[isolated-tmdb-season-resume-once]')
     expect(workflow).toContain('ISOLATED_TMDB_REBUILD_MODE')
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|durable-data-checkpoint\.mjs upload/)
   })
