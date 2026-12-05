@@ -32,6 +32,8 @@ async function inspectData(directory){
   const catalog=validateLiveCatalog(await json('catalog.json'))
   const index=validateLiveSearchIndex(await json('search-index.json'))
   ensure(catalog.country==='DE'&&index.country==='DE'&&index.source==='tmdb'&&index.version===1&&index.count===index.entries.length,'SEASON_RECOVERY_SCOPE_INVALID')
+  const catalogKeys=new Set(catalog.titles.map(key))
+  ensure(!catalogKeys.has(null)&&catalogKeys.size===catalog.titles.length,'SEASON_RECOVERY_CATALOG_IDENTITIES')
   const indexKeys=new Set(index.entries.map(key))
   ensure(!indexKeys.has(null)&&indexKeys.size===index.count,'SEASON_RECOVERY_INDEX_IDENTITIES')
   const details=await json('search-details/manifest.json')
@@ -91,6 +93,10 @@ async function absent(path){
 export async function stageSeasonRecovery({sourcePublic,checkpointRoot,now=new Date()}){
   const destination=join(checkpointRoot,SEASON_RECOVERY_PATH)
   await absent(destination)
+  for(const directory of [sourcePublic,join(sourcePublic,'search-details'),join(sourcePublic,'series-details')]){
+    const info=await lstat(directory)
+    ensure(info.isDirectory()&&!info.isSymbolicLink(),'SEASON_RECOVERY_NONREGULAR')
+  }
   await mkdir(dirname(destination),{recursive:true})
   const staging=await mkdtemp(join(dirname(destination),'.season-recovery-'))
   try{
