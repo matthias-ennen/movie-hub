@@ -50,6 +50,7 @@ export async function runSeasonHandoff({phase,bucket,checkout=checkoutDefault,to
     for(const dir of ['src','scripts'])await cp(join(checkout,dir),join(workspace,dir),{recursive:true})
     await cp(join(checkout,'package.json'),join(workspace,'package.json'))
     await symlink(join(checkout,'node_modules'),join(workspace,'node_modules'),'dir')
+    await mkdir(join(workspace,'artifacts'))
     const started=clock()
     await runStage(workspace,'series',token)
     const transport=JSON.parse(await readFile(join(workspace,'artifacts/tmdb-rebuild-transport-series.json'),'utf8'))
