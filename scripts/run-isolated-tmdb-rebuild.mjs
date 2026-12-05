@@ -28,7 +28,7 @@ export function rebuildChildEnvironment(stage,token){
     TMDB_SEARCH_DETAIL_ENRICH_LIMIT:'800',TMDB_SERIES_SEASON_ENRICH_LIMIT:'600',
     MOVIEHUB_ISOLATED_REBUILD_CHILD:'1',MOVIEHUB_REBUILD_STAGE:stage}
 }
-async function runOriginalStage(root,stage,token){
+export async function runOriginalStage(root,stage,token){
   const settings=stages[stage]
   await exec(process.execPath,['--import','./scripts/tmdb-rebuild-transport.mjs','scripts/'+settings.script],
     {cwd:root,env:rebuildChildEnvironment(stage,token),timeout:settings.timeout,maxBuffer:8*1024*1024})
@@ -120,7 +120,7 @@ async function verifyShards(root,directory,kind,expected,generatedAt){
   return manifest
 }
 // Validate persisted season identities, not just totals, before a second pass.
-async function readSeasonSnapshot(root,started,now){
+export async function readSeasonSnapshot(root,started,now){
   const directory='series-details'
   const manifest=await json(root,'public/'+directory+'/manifest.json')
   requireCondition(fresh(manifest.generatedAt,started,now),'REBUILD_SERIES_NOT_FRESH')
@@ -151,12 +151,13 @@ export function compareSeasonProgress(before,after){
     requested:after.manifest.requestedSeasonCount,pending:after.manifest.pendingSeasonCount,
     passed:lost===0&&(before.manifest.pendingSeasonCount===0||added>0)}
 }
-export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage,mode='base'}={}){
+export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage,mode='base',onValidatedOutput=null}={}){
   const result={kind:'moviehub-isolated-tmdb-cold-rebuild',version:1,mode,stages:{},passed:false,
     checkpointWrites:0,publicationAuthorized:false,seasonCoverageComplete:false,fullMetadataCoverage:false}
   let root
   try{
     requireCondition(['base','catalog-search','season-resume'].includes(mode),'REBUILD_MODE_INVALID')
+    requireCondition(onValidatedOutput===null||(mode==='base'&&typeof onValidatedOutput==='function'),'REBUILD_OUTPUT_CALLBACK_INVALID')
     requireCondition(restoreState==='restored'&&Number.isFinite(Date.parse(restoreSavedAt))&&Date.parse(restoreSavedAt)<=clock(),'REBUILD_RESTORE_UNVERIFIED')
     const reference=validateTmdbBaselineReference(await json(checkout,TMDB_REFERENCE_PATH))
     requireCondition(Date.parse(reference.capturedAt)<=Date.parse(restoreSavedAt)+60000,'REBUILD_REFERENCE_TIME_INVALID')
@@ -220,6 +221,7 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
     result.series={available:manifest.availableSeasonCount,requested:manifest.requestedSeasonCount,pending:manifest.pendingSeasonCount,
       failed:manifest.failedCount,aliasFailed:manifest.aliasFailedCount}
     result.seasonCoverageComplete=manifest.pendingSeasonCount===0&&manifest.failedCount===0&&manifest.aliasFailedCount===0
+    if(onValidatedOutput)await onValidatedOutput({root,report:result})
     result.passed=true
     return result
   }catch(error){

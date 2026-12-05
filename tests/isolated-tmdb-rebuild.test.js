@@ -143,6 +143,21 @@ describe('isolated original TMDB rebuild orchestration',()=>{
     expect(await runIsolatedTmdbRebuild({...f.options,mode:'season-resume',runStage})).toMatchObject({passed:false,stopReason:'REBUILD_SERIES_IDENTITY_INVALID'})
     expect(f.calls).toEqual(['catalog','search','series'])
   }))
+  it('exposes validated base output only before temporary workspace cleanup',()=>fixture(async f=>{
+    const observed=vi.fn(async({root,report})=>{
+      expect(report.series.available).toBe(1)
+      expect(JSON.parse(await readFile(join(root,'public/catalog.json'),'utf8'))).toEqual(catalog)
+    })
+    expect(await runIsolatedTmdbRebuild({...f.options,onValidatedOutput:observed})).toMatchObject({passed:true,checkpointWrites:0})
+    expect(observed).toHaveBeenCalledTimes(1)
+    await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
+  }))
+  it('rejects output callback in focused mode or when restore is not verified',()=>fixture(async f=>{
+    const observed=vi.fn()
+    expect(await runIsolatedTmdbRebuild({...f.options,mode:'catalog-search',onValidatedOutput:observed})).toMatchObject({passed:false,stopReason:'REBUILD_OUTPUT_CALLBACK_INVALID'})
+    expect(await runIsolatedTmdbRebuild({...f.options,restoreState:'missing',onValidatedOutput:observed})).toMatchObject({passed:false,stopReason:'REBUILD_RESTORE_UNVERIFIED'})
+    expect(observed).not.toHaveBeenCalled()
+  }))
   it('rejects unknown modes before any generator runs',()=>fixture(async f=>{
     expect(await runIsolatedTmdbRebuild({...f.options,mode:'unknown'})).toMatchObject({passed:false,stopReason:'REBUILD_MODE_INVALID'})
     expect(f.calls).toEqual([])
