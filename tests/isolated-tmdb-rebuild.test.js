@@ -1,0 +1,106 @@
+import {describe,it,expect,vi} from 'vitest'
+import {mkdtemp,mkdir,readFile,writeFile,rm,access} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join,dirname} from 'node:path'
+import {runIsolatedTmdbRebuild,rebuildChildEnvironment,reviewGeneratedSearch} from '../scripts/run-isolated-tmdb-rebuild.mjs'
+import {createRebuildTransport,TMDB_REBUILD_STAGE_LIMITS} from '../scripts/tmdb-rebuild-transport.mjs'
+import {buildSearchIndexRunReport,evaluateSearchIndexRunReport} from '../scripts/search-index-observability.mjs'
+import {TMDB_REFERENCE_PATH} from '../scripts/tmdb-baseline-reference.mjs'
+
+const now=Date.parse('2026-12-05T08:00:00Z')
+const historical='2026-12-04T13:58:41Z',fresh=new Date(now).toISOString()
+const entries=Array.from({length:2000},(_,i)=>({type:i<1000?'movie':'series',tmdbId:i+1}))
+const catalog={source:'tmdb',country:'DE',generatedAt:fresh,titles:[entries[0]],rowDefinitions:[{id:'row'}]}
+const index={kind:'search-index',version:1,source:'tmdb',country:'DE',generatedAt:fresh,coverage:{mode:'provider-discover'},count:entries.length,entries}
+const reference={kind:'moviehub-tmdb-published-baseline',version:1,origin:'https://movie-hub-62459.web.app',capturedAt:historical,historicalOnly:true,publicationAuthorized:false,
+  catalog:{...catalog,generatedAt:historical},searchIndex:{...index,generatedAt:historical}}
+function evidence(current=index){
+  const scans=Array.from({length:155},(_,i)=>({key:String(i),status:'complete',pagesFetched:1,rawResults:20,skippedResults:0}))
+  const report=buildSearchIndexRunReport({previousIndex:reference.searchIndex,currentIndex:current,broadEntries:current.entries,scans,generatedAt:fresh})
+  report.quality=evaluateSearchIndexRunReport(report)
+  return report
+}
+async function put(root,path,value){
+  await mkdir(dirname(join(root,path)),{recursive:true})
+  await writeFile(join(root,path),JSON.stringify(value))
+}
+async function fixture(fn){
+  const checkout=await mkdtemp(join(tmpdir(),'tmdb-rebuild-runner-test-'))
+  let workspace
+  try{
+    for(const dir of ['src','scripts','node_modules'])await mkdir(join(checkout,dir))
+    await put(checkout,'package.json',{type:'module'})
+    await put(checkout,TMDB_REFERENCE_PATH,reference)
+    const calls=[]
+    const runStage=async(root,stage)=>{
+      workspace=root;calls.push(stage)
+      await put(root,'artifacts/tmdb-rebuild-transport-'+stage+'.json',{stage,requests:1,limit:TMDB_REBUILD_STAGE_LIMITS[stage],stopped:null})
+      if(stage==='catalog'){
+        await expect(access(join(root,'public/catalog.json'))).rejects.toMatchObject({code:'ENOENT'})
+        await expect(access(join(root,'public/search-index.json'))).rejects.toMatchObject({code:'ENOENT'})
+        expect(JSON.parse(await readFile(join(root,'artifacts/workflow-baseline/search-index.json'),'utf8'))).toEqual(reference.searchIndex)
+        await put(root,'public/catalog.json',catalog)
+      }
+      if(stage==='search'){
+        await put(root,'public/search-index.json',index)
+        await put(root,'artifacts/search-index-run-report.json',evidence())
+        await put(root,'public/search-details/manifest.json',{kind:'search-detail-manifest',generatedAt:fresh,bucketCount:1,count:1,shards:[{bucket:'00',count:1}]})
+        await put(root,'public/search-details/00.json',{bucket:'00',generatedAt:fresh,entries:[entries[0]]})
+      }
+      if(stage==='series'){
+        await put(root,'public/series-details/manifest.json',{kind:'series-season-manifest',generatedAt:fresh,bucketCount:1,availableSeasonCount:1,requestedSeasonCount:3,pendingSeasonCount:2,failedCount:0,aliasFailedCount:0,shards:[{bucket:'00',count:1}]})
+        await put(root,'public/series-details/00.json',{bucket:'00',generatedAt:fresh,entries:[{}]})
+      }
+    }
+    await fn({checkout,calls,runStage,workspace:()=>workspace,options:{checkout,token:'fixture',restoreState:'restored',restoreSavedAt:historical,clock:()=>now,runStage}})
+  }finally{await rm(checkout,{recursive:true,force:true})}
+}
+describe('isolated original TMDB rebuild orchestration',()=>{
+  it('uses archived index only for comparison and distinguishes pending metadata from successful generation',()=>fixture(async f=>{
+    const report=await runIsolatedTmdbRebuild(f.options)
+    expect(report).toMatchObject({passed:true,fullMetadataCoverage:false,seasonCoverageComplete:false,checkpointWrites:0,publicationAuthorized:false,
+      search:{referenceEntries:2000,searchEntries:2000,scans:155,qualityPassed:true},series:{available:1,requested:3,pending:2}})
+    expect(f.calls).toEqual(['catalog','search','series'])
+    await expect(access(f.workspace())).rejects.toMatchObject({code:'ENOENT'})
+    expect(JSON.parse(await readFile(join(f.checkout,TMDB_REFERENCE_PATH),'utf8'))).toEqual(reference)
+  }))
+  it('blocks unverified restore before any generator',()=>fixture(async f=>{
+    expect(await runIsolatedTmdbRebuild({...f.options,restoreState:'missing'})).toMatchObject({passed:false,stopReason:'REBUILD_RESTORE_UNVERIFIED'})
+    expect(f.calls).toEqual([])
+  }))
+  it('blocks a failed transport before starting further stages',()=>fixture(async f=>{
+    const runStage=async(root,stage)=>{
+      await f.runStage(root,stage)
+      await put(root,'artifacts/tmdb-rebuild-transport-'+stage+'.json',{stage,requests:1,limit:TMDB_REBUILD_STAGE_LIMITS[stage],stopped:'TMDB_REBUILD_HTTP_429'})
+    }
+    expect(await runIsolatedTmdbRebuild({...f.options,runStage})).toMatchObject({passed:false,stopReason:'REBUILD_CATALOG_INCOMPLETE'})
+    expect(f.calls).toEqual(['catalog'])
+  }))
+  it('rejects a stale generated index and refuses a forged passed quality flag',()=>{
+    expect(()=>reviewGeneratedSearch({reference,catalog,index:reference.searchIndex,report:evidence(),start:now,now})).toThrow('REBUILD_OUTPUT_NOT_FRESH')
+    const report=evidence();report.index.current.movie=1
+    expect(()=>reviewGeneratedSearch({reference,catalog,index,report,start:now,now})).toThrow('REBUILD_SEARCH_QUALITY_REJECTED')
+  })
+  it('strips cloud credentials, runner output paths and environment overrides from generator children',()=>{
+    const env=rebuildChildEnvironment('search','fixture')
+    expect(env.TMDB_API_READ_TOKEN).toBe('fixture')
+    expect(Object.keys(env).some(k=>/GOOGLE|FIREBASE|GITHUB|NODE_OPTIONS|DATA_CHECKPOINT/.test(k))).toBe(false)
+    expect(env.TMDB_SEARCH_MOVIE_PAGES_PER_OFFER).toBe('50')
+  })
+  it('stops transport after a rate limit and blocks external destinations',async()=>{
+    const request=vi.fn(async()=>new Response('',{status:429}))
+    const boundary=createRebuildTransport({stage:'catalog',request,paceMs:0})
+    await boundary.fetch('https://api.themoviedb.org/3/movie/1')
+    await expect(boundary.fetch('https://api.themoviedb.org/3/movie/2')).rejects.toThrow('TMDB_REBUILD_HTTP_429')
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request.mock.calls[0][1].redirect).toBe('error')
+    await expect(createRebuildTransport({stage:'catalog',request,paceMs:0}).fetch('https://example.com/3/movie/1')).rejects.toThrow('TMDB_REBUILD_DESTINATION_BLOCKED')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+  it('requires explicit main-only invocation without publication',async()=>{
+    const workflow=await readFile('.github/workflows/isolated-tmdb-rebuild.yml','utf8')
+    expect(workflow).toContain("github.ref == 'refs/heads/main'")
+    expect(workflow).toContain('durable-data-checkpoint.mjs restore tmdb')
+    expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|durable-data-checkpoint\.mjs upload/)
+  })
+})
