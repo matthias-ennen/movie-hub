@@ -1,5 +1,5 @@
 /** AP00 #922. Original TMDB cold-start generators; no production output or cloud writes. */
-import {cp,mkdtemp,mkdir,readFile,writeFile,rm,symlink,access} from 'node:fs/promises'
+import {cp,mkdtemp,mkdir,readFile,writeFile,rm,symlink} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,resolve} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
@@ -70,7 +70,7 @@ async function verifyShards(root,directory,kind,expected,generatedAt){
 }
 export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,restoreState,restoreSavedAt,clock=Date.now,runStage=runOriginalStage}={}){
   const result={kind:'moviehub-isolated-tmdb-cold-rebuild',version:1,stages:{},passed:false,
-    checkpointWrites:0,publicationAuthorized:false,fullMetadataCoverage:false}
+    checkpointWrites:0,publicationAuthorized:false,seasonCoverageComplete:false,fullMetadataCoverage:false}
   let root
   try{
     requireCondition(restoreState==='restored'&&Number.isFinite(Date.parse(restoreSavedAt))&&Date.parse(restoreSavedAt)<=clock(),'REBUILD_RESTORE_UNVERIFIED')
@@ -108,7 +108,7 @@ export async function runIsolatedTmdbRebuild({checkout=checkoutDefault,token,res
       manifest.availableSeasonCount+manifest.pendingSeasonCount===manifest.requestedSeasonCount,'REBUILD_SERIES_TOTAL_INVALID')
     result.series={available:manifest.availableSeasonCount,requested:manifest.requestedSeasonCount,pending:manifest.pendingSeasonCount,
       failed:manifest.failedCount,aliasFailed:manifest.aliasFailedCount}
-    result.fullMetadataCoverage=manifest.pendingSeasonCount===0&&manifest.failedCount===0&&manifest.aliasFailedCount===0
+    result.seasonCoverageComplete=manifest.pendingSeasonCount===0&&manifest.failedCount===0&&manifest.aliasFailedCount===0
     result.passed=true
     return result
   }catch(error){
