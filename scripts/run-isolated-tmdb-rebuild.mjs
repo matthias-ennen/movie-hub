@@ -8,6 +8,7 @@ import {promisify} from 'node:util'
 import {validateTmdbBaselineReference,TMDB_REFERENCE_PATH} from './tmdb-baseline-reference.mjs'
 import {evaluateSearchIndexRunReport} from './search-index-observability.mjs'
 import {TMDB_REBUILD_STAGE_LIMITS} from './tmdb-rebuild-transport.mjs'
+import {SERIES_SEASON_DATA_VERSION,SERIES_SEASON_BUCKET_COUNT,seriesSeasonBucket} from '../src/catalog/seriesNavigation.js'
 
 const exec=promisify(execFile)
 const checkoutDefault=fileURLToPath(new URL('../',import.meta.url))
@@ -123,6 +124,7 @@ async function readSeasonSnapshot(root,started,now){
   const directory='series-details'
   const manifest=await json(root,'public/'+directory+'/manifest.json')
   requireCondition(fresh(manifest.generatedAt,started,now),'REBUILD_SERIES_NOT_FRESH')
+  requireCondition(manifest.version===SERIES_SEASON_DATA_VERSION&&manifest.bucketCount===SERIES_SEASON_BUCKET_COUNT,'REBUILD_SERIES_MANIFEST_SCHEMA_INVALID')
   await verifyShards(root,directory,'series-season-manifest','availableSeasonCount',manifest.generatedAt)
   const keys=new Set()
   for(const entry of manifest.shards){
@@ -130,7 +132,7 @@ async function readSeasonSnapshot(root,started,now){
     requireCondition(shard.kind==='series-season-shard'&&shard.version===manifest.version,'REBUILD_SERIES_SHARD_SCHEMA_INVALID')
     for(const season of shard.entries){
       requireCondition(Number.isSafeInteger(season.seriesTmdbId)&&season.seriesTmdbId>0&&
-        Number.isSafeInteger(season.seasonNumber)&&season.seasonNumber>=0,'REBUILD_SERIES_IDENTITY_INVALID')
+        Number.isSafeInteger(season.seasonNumber)&&season.seasonNumber>=0&&seriesSeasonBucket(season.seriesTmdbId)===entry.bucket,'REBUILD_SERIES_IDENTITY_INVALID')
       const key=season.seriesTmdbId+':'+season.seasonNumber
       requireCondition(!keys.has(key),'REBUILD_SERIES_DUPLICATE_IDENTITY')
       keys.add(key)
