@@ -64,3 +64,40 @@ describe('Joyn complete rolling EPG import', () => {
     await expect(syncJoynEpg({ ...await setup(), streams: [...streams, { id: 'empty' }], requestWindow: async (from, to) => [item(from, to)] })).rejects.toThrow('missing its entire EPG')
   })
 })
+
+
+describe('isolated Joyn selected recovery section',()=>{
+  const start=Date.parse(horizon.start),step=6*3600000
+  const keys=Array.from({length:3},(_,i)=>(start+i*step)+'_'+(start+(i+1)*step))
+  const section={stationIds:['linear'],keys}
+  it('uses only selected roots and never returns a full catalog from a partial section',async()=>{
+    const options=await setup(),requestWindow=vi.fn(async(from,to)=>[item(from,to)])
+    const result=await syncJoynEpg({...options,isolatedTest:true,recoverySection:{...section,keys:[keys[2],keys[0]]},requestWindow})
+    expect(result.status).toMatchObject({status:'section_complete',metrics:{windowsProcessed:2,requestsStarted:2}})
+    expect(result.streams).toBeUndefined()
+    expect(result.status.coverage).toBeUndefined()
+    expect(requestWindow.mock.calls.map(x=>x[0])).toEqual([(start+2*step)/1000,start/1000])
+    expect(Object.keys(JSON.parse(await readFile(join(options.directory,'checkpoint.json'))).windows)).toEqual([keys[2],keys[0]])
+  })
+  it('retains the original split logic and commits only complete roots before budget stop',async()=>{
+    const options=await setup(),requestWindow=vi.fn(async(from,to)=>to-from>10800?[item(from,to),item(from,to)]:[item(from,to)])
+    const result=await syncJoynEpg({...options,isolatedTest:true,recoverySection:section,responseLimit:2,maxRequests:4,requestWindow})
+    expect(result.status).toMatchObject({status:'paused_request_budget',metrics:{windowsProcessed:1,requestsStarted:4,splitWindows:2}})
+    expect(Object.keys(JSON.parse(await readFile(join(options.directory,'checkpoint.json'))).windows)).toEqual([keys[0]])
+    expect(requestWindow).toHaveBeenCalledTimes(4)
+  })
+  it('rejects non-isolated selection, drift, duplicates and out-of-scope roots before fetching',async()=>{
+    for(const override of [{isolatedTest:false},{recoverySection:{...section,stationIds:['unknown']}},{recoverySection:{...section,keys:[keys[0],keys[0]]}},{recoverySection:{...section,keys:['1_2']}}]){
+      const requestWindow=vi.fn()
+      await expect(syncJoynEpg({...await setup(),isolatedTest:true,recoverySection:section,requestWindow,...override})).rejects.toThrow('JOYN_RECOVERY_SECTION_INVALID')
+      expect(requestWindow).not.toHaveBeenCalled()
+    }
+  })
+  it('refuses to process a selected root that is already fresh',async()=>{
+    const options=await setup(),requestWindow=vi.fn(async(from,to)=>[item(from,to)])
+    await syncJoynEpg({...options,isolatedTest:true,recoverySection:section,requestWindow})
+    requestWindow.mockClear()
+    await expect(syncJoynEpg({...options,isolatedTest:true,recoverySection:section,requestWindow})).rejects.toThrow('JOYN_RECOVERY_SELECTION_CHANGED')
+    expect(requestWindow).not.toHaveBeenCalled()
+  })
+})
