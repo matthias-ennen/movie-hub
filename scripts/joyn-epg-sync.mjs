@@ -83,7 +83,7 @@ export async function syncJoynEpg({
       || !checkpoint.windows || typeof checkpoint.windows !== 'object') throw new Error('Invalid Joyn checkpoint.')
   const stationIds = new Set(streams.map(({ id }) => id))
   const inventory = JSON.stringify([...stationIds].sort())
-  const roots=Array.from({length:days*4},(_,i)=>{const from=start+i*6*HOUR;return from+'_'+(from+6*HOUR)})
+  const roots=Array.from({length:days*4},(_,i)=>{const from=start+i*6*HOUR;return from+'_'+Math.min(end,from+6*HOUR)})
   if(recoverySection!==undefined&&(!recoverySection||isolatedTest!==true||start%DAY!==0||horizon.start!==joynImportHorizon(now,days).start||stationIds.size!==streams.length||!Array.isArray(recoverySection.stationIds)||JSON.stringify([...recoverySection.stationIds].sort())!==inventory||!Array.isArray(recoverySection.keys)||!recoverySection.keys.length||new Set(recoverySection.keys).size!==recoverySection.keys.length||!recoverySection.keys.every(key=>roots.includes(key))))throw Error('JOYN_RECOVERY_SECTION_INVALID')
   const selectedRoots=recoverySection?recoverySection.keys:roots
   const metrics = { requestsStarted: 0, retries: 0, splitWindows: 0, windowsProcessed: 0, cacheHits: 0 }
