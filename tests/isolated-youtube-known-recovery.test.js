@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from 'vitest'
 import {readFile} from 'node:fs/promises'
-import {planKnownRecovery,runKnownRecovery,runKnownRecoveryScope} from '../scripts/run-isolated-youtube-known-recovery.mjs'
+import {planKnownRecovery,runKnownRecovery,runKnownRecoveryScope,runMixedRecoveryWindow,mixedWindowOptions} from '../scripts/run-isolated-youtube-known-recovery.mjs'
 
 const now='2026-12-06T08:00:00Z'
 function fixtures(){
@@ -105,7 +105,7 @@ it('dispatches scope mode only in CLI, never recursively inside section processi
   const [runner,cli]=source.split('async function main(){')
   expect(runner).not.toContain('process.env.AP00_YOUTUBE_SCOPE_MODE')
   expect(runner).toContain('await runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now,offset})')
-  expect(cli).toContain("mode==='scope'?runKnownRecoveryScope:runKnownRecovery")
+  expect(cli).toContain("mode==='mixed-window'?runMixedRecoveryWindow:mode==='scope'?runKnownRecoveryScope:runKnownRecovery")
   expect(cli).toContain('const report=await execute(')
 })
 
@@ -147,5 +147,48 @@ describe('AP00 mixed-exclusive pilot',()=>{
     const f=mixedFixture()
     f.youtubeApi.mockResolvedValueOnce({items:[{id:'Y0000000001'}]})
     await expect(runKnownRecovery({...f,cohort:'mixed-exclusive',expectedFilms:2})).rejects.toThrow('AP00_YOUTUBE_VIDEO_RESPONSE_SCOPE')
+  })
+})
+
+describe('AP00 mixed-exclusive continuation windows',()=>{
+  function windowFixture(){
+    const f=fixtures()
+    for(let i=0;i<30;i++)f.checkpoint.entries[i].videoIds.push('Y0000099999')
+    // Keep one globally conflict-free nonbadged entry: the inherited baseline
+    // gate requires a nonempty safe mapping, just as in the actual checkpoint.
+    f.checkpoint.entries.push({tmdbId:32,videoIds:['Y0000000032'],
+      provenance:[{kind:'published-editorial-playlist-hint',runId:123}]})
+    return f
+  }
+  it('resumes at the next disjoint offset and reconciles final partial section',async()=>{
+    const f=windowFixture(),plan=planKnownRecovery({...f,cohort:'mixed-exclusive'})
+    expect(plan.eligible).toBe(29)
+    const result=await runMixedRecoveryWindow({...f,expectedFilms:29,expectedSha256:plan.scopeSha256,startOffset:25,sections:12})
+    expect(result).toMatchObject({passed:true,startOffset:25,endOffset:29,remainingAfterWindow:0,reviewedFilms:4,
+      sections:1,excludedSharedReferences:4,selectedCandidateIds:4,requestedCandidateIds:4,tmdbCalls:9,videosListCalls:1,
+      searchCalls:0,checkpointWrites:0,publicationAuthorized:false})
+    expect(f.youtubeApi.mock.calls[0][1].id).not.toContain('Y0000099999')
+  })
+  it('preserves the inherited fail-closed gate when the entire checkpoint is collision-affected',async()=>{
+    const f=windowFixture()
+    f.checkpoint.entries.pop()
+    await expect(runMixedRecoveryWindow({...f,expectedFilms:29,expectedSha256:'0'.repeat(64),startOffset:25,sections:1})).rejects.toThrow('G2_GLOBAL_CACHED_SOURCE_INVALID')
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
+  })
+  it('checks exact hash and bounds before API calls',async()=>{
+    const f=windowFixture(),p=planKnownRecovery({...f,cohort:'mixed-exclusive'})
+    for(const options of [{expectedSha256:'0'.repeat(64)},{startOffset:1},{sections:13},{expectedFilms:30}]){
+      await expect(runMixedRecoveryWindow({...f,expectedFilms:29,expectedSha256:p.scopeSha256,startOffset:25,sections:1,...options})).rejects.toThrow()
+    }
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
+  })
+  it('accepts a single explicit push marker, rejects missing or duplicate markers',()=>{
+    const hash='a'.repeat(64),marker='[isolated-youtube-mixed-window-once:25:'+hash+']'
+    expect(mixedWindowOptions({event:'push',commitMessage:'AP00 '+marker})).toEqual({startOffset:25,sections:12,expectedSha256:hash})
+    expect(()=>mixedWindowOptions({event:'push',commitMessage:marker+' '+marker})).toThrow()
+    expect(()=>mixedWindowOptions({event:'push',commitMessage:'none'})).toThrow()
+    expect(mixedWindowOptions({event:'workflow_dispatch',startOffset:'25',sections:'2',expectedSha256:hash})).toEqual({startOffset:25,sections:2,expectedSha256:hash})
   })
 })
