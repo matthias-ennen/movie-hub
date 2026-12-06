@@ -7,12 +7,13 @@ on:
       - .github/workflows/isolated-youtube-recovery-inventory.yml
 permissions:
   contents: read
-concurrency:
-  group: firebase-production
-  cancel-in-progress: false
 jobs:
   inventory:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-youtube-inventory-once]'))) }}
+    # Evaluate the explicit execution gate before entering the shared queue.
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

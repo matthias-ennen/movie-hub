@@ -19,12 +19,13 @@ on:
       - docs/_work/AP00_SEASON_CONTINUATION.md
 permissions:
   contents: read
-concurrency:
-  group: firebase-production
-  cancel-in-progress: false
 jobs:
   continue:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-season-continue-once:'))) }}
+    # Evaluate the explicit execution gate before entering the shared queue.
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
