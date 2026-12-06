@@ -84,11 +84,7 @@ export async function runKnownRecoveryScope({checkpoint,publicIndex,tmdbGet,yout
   ensure(count>=1&&count<=MAX_SECTIONS,'AP00_YOUTUBE_SECTION_BUDGET')
   const reports=[]
   for(let offset=0;offset<expectedFilms;offset+=MAX_FILMS){
-    const mode=process.env.AP00_YOUTUBE_SCOPE_MODE||'pilot'
-  ensure(['pilot','scope'].includes(mode),'AP00_YOUTUBE_MODE_INVALID')
-  const expectedFilms=Number(process.env.AP00_YOUTUBE_EXPECTED_FILMS||'0')
-  const execute=mode==='scope'?runKnownRecoveryScope:runKnownRecovery
-  const report=await execute({checkpoint,publicIndex,expectedFilms,onSection:r=>console.log(JSON.stringify(r)),tmdbGet,youtubeApi,now,offset})
+    const report=await runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now,offset})
     ensure(report.passed&&report.scopeSha256===first.scopeSha256&&report.offset===offset&&
       report.reviewedFilms===Math.min(MAX_FILMS,expectedFilms-offset)&&report.searchCalls===0&&
       report.checkpointWrites===0&&report.publicationAuthorized===false,'AP00_YOUTUBE_SECTION_RECONCILIATION')
@@ -112,7 +108,11 @@ async function main(){
   const checkpoint=JSON.parse(await readFile(KNOWN_NO_SEARCH_CHECKPOINT,'utf8'))
   const publicIndex=await loadPublicMovieHubIndex()
   const key=getSecret()
-  const report=await runKnownRecovery({checkpoint,publicIndex,
+  const mode=process.env.AP00_YOUTUBE_SCOPE_MODE||'pilot'
+  ensure(['pilot','scope'].includes(mode),'AP00_YOUTUBE_MODE_INVALID')
+  const expectedFilms=Number(process.env.AP00_YOUTUBE_EXPECTED_FILMS||'0')
+  const execute=mode==='scope'?runKnownRecoveryScope:runKnownRecovery
+  const report=await execute({checkpoint,publicIndex,expectedFilms,onSection:r=>console.log(JSON.stringify(r)),
     tmdbGet:async(path,params)=>{
       // Sequential pacing; no retries on quota, HTTP or network failures.
       await new Promise(resolve=>setTimeout(resolve,125))
