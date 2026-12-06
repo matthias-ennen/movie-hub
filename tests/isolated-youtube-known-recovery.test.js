@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from 'vitest'
 import {readFile} from 'node:fs/promises'
-import {planKnownRecovery,runKnownRecovery} from '../scripts/run-isolated-youtube-known-recovery.mjs'
+import {planKnownRecovery,runKnownRecovery,runKnownRecoveryScope} from '../scripts/run-isolated-youtube-known-recovery.mjs'
 
 const now='2026-12-06T08:00:00Z'
 function fixtures(){
@@ -66,5 +66,36 @@ describe('AP00 isolated known-video recovery',()=>{
     expect(s).toContain('[isolated-youtube-known-recovery-once]')
     expect(s).toContain('    concurrency:\n      group: firebase-production')
     expect(s).not.toMatch(/^concurrency:|schedule:|upload-artifact|firebase deploy|checkpoint\.mjs (merge|bootstrap)/m)
+  })
+})
+
+describe('AP00 complete conflict-free recovery scope',()=>{
+  it('covers disjoint bounded sections with a consistent fingerprint and aggregate counts',async()=>{
+    const f=fixtures(),sections=[]
+    const result=await runKnownRecoveryScope({...f,expectedFilms:29,onSection:r=>sections.push(r)})
+    expect(result).toMatchObject({passed:true,eligibleFilms:29,reviewedFilms:29,sections:2,
+      selectedCandidateIds:29,requestedCandidateIds:28,tmdbCalls:59,videosListCalls:2,
+      searchCalls:0,checkpointWrites:0,publicationAuthorized:false})
+    expect(sections.map(s=>[s.offset,s.reviewedFilms])).toEqual([[0,25],[25,4]])
+    expect(sections.every(s=>s.scopeSha256===result.scopeSha256)).toBe(true)
+    const ids=f.youtubeApi.mock.calls.flatMap(([,params])=>params.id.split(','))
+    expect(new Set(ids).size).toBe(28)
+    expect(Object.values(result.reviewStatuses).reduce((a,b)=>a+b,0)).toBe(29)
+    expect(result.scopeSha256).toMatch(/^[a-f0-9]{64}$/)
+  })
+  it('rejects a changed expected scope before any source API request',async()=>{
+    const f=fixtures()
+    await expect(runKnownRecoveryScope({...f,expectedFilms:30})).rejects.toThrow('AP00_YOUTUBE_SCOPE_SIZE_CHANGED')
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
+    expect(()=>planKnownRecovery({...f,offset:1})).toThrow('AP00_YOUTUBE_OFFSET_INVALID')
+  })
+  it('stops at first failed section without retrying or reporting a complete scope',async()=>{
+    const f=fixtures(),sections=[]
+    const normal=f.youtubeApi.getMockImplementation()
+    f.youtubeApi.mockImplementationOnce(normal).mockRejectedValueOnce(Error('quota stopped'))
+    await expect(runKnownRecoveryScope({...f,expectedFilms:29,onSection:r=>sections.push(r)})).rejects.toThrow('quota stopped')
+    expect(sections).toHaveLength(1)
+    expect(f.youtubeApi).toHaveBeenCalledTimes(2)
   })
 })
