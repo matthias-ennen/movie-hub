@@ -1,0 +1,28 @@
+# AP00 #922 – full EPG recovery evidence plan (2026-12-06)
+
+## Verified baseline, not full production coverage
+
+- Restore pilot [47425690932](https://github.com/matthias-ennen/movie-hub/actions/runs/47425690932): Waipu 126/126 slots (84 processed, 42 reused; 51 HTTP), Joyn 12/12 windows (123 stations with 3 dates each; 103 HTTP).
+- Cold pilot [47505929105](https://github.com/matthias-ennen/movie-hub/actions/runs/47505929105): Waipu 126/126 slots, zero reused, 128 HTTP; Joyn 12/12 windows, zero reused, 123 stations with 3 dates each, 111 HTTP.
+- XMLTV short pilot [47460346954](https://github.com/matthias-ennen/movie-hub/actions/runs/47460346954): epgshare01 27/30 mapped channels, freeepg 29/30, third source unavailable. No claim of complete source or 14-day coverage.
+- All these probes are isolated, do not write durable checkpoints or publish data.
+
+## Source-specific limits
+
+| Source | Full horizon | Existing production request budget | Consequence |
+|---|---|---|---|
+| Waipu | 228 configured stations × 14 UTC days × 6 four-hour slots = 19,152 station-slot tasks | 5,000 per run; 400 ms pacing + up to 75 ms jitter | A cold run cannot be assumed to complete in one budget. Validate durable bounded resume; retain existing stage admission and circuit. |
+| Joyn | 56 six-hour windows; actual station inventory | 500 EPG requests; windows recursively split at response cap | Cold pilot used 111 total HTTP for 12 windows. Linear extrapolation is only illustrative (~518 total HTTP for 56 windows), not proof of request requirements. Validate bounded resume and exact station-day coverage. |
+| XMLTV | 14 days for configured sources/channel mappings | Existing source-specific limits | Measure available dates, missing channels, gaps and unreachable sources separately; never label missing data as complete. |
+
+The old isolated Waipu/Joyn pilot caps are still 150/120 HTTP. Do not silently raise them to production limits. No change to production budget, stage approval, automatic scheduling, source circuits or publication in this PR. No live execution marker.
+
+## Next implementation sequence
+
+1. Strengthen isolated Joyn receipt: require unique expected station identities and the exact UTC date set for every station, positive programme count, complete status and all expected windows. Day presence is not gapless airtime. Preserve aggregate-only reporting.
+2. Design a private, separate EPG recovery checkpoint scope with fixed UTC horizon, station inventory fingerprint, validated original raw payloads and coverage receipts; archive integrity, CAS and readback. Do not overwrite the production checkpoint. Verify handling of moving horizons, TTL, interruption, partial/cache corruption, missing state and blocked circuits. No bypass of source-specific admission.
+3. Prove bounded continuation offline with simulated interruptions and budgets; then run explicitly authorized isolated live stages within existing production ceilings, preserving the existing source safety gates. Require positive progress, no loss, no duplicate task identities and no unauthorized publishing. Stop on circuit/identity drift or invalid cache. Distinguish processed, cache-reused, absent and incomplete coverage.
+4. XMLTV: verify configured source/mapping scope, 14-day available coverage and source errors; preserve last good data when a source is absent. Report genuine coverage gaps, do not invent entries.
+5. Assemble full cross-source reference receipt including source completeness, matcher and output reconciliation, rollback and readback. Publication remains gated; no automatic nightly reactivation. Explicit acceptance before closing AP00 and starting cloud migration.
+
+The live 14-day test and cross-source reference are still outstanding. This PR only strengthens the existing isolated three-day check and documents the plan.
