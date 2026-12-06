@@ -375,3 +375,43 @@ describe('Waipu single-flight lock', () => {
     await expect(stat(paths.lockPath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })
+
+
+describe('isolated Waipu selected recovery section',()=>{
+  const start='2026-09-18T00:00:00.000Z'
+  const stationIds=WAIPU_OFFICIAL_FIRST_100_STATIONS.slice(0,7).map(x=>x.id)
+  const keys=stationIds.slice(0,3).map(id=>id+'|'+start)
+  it('uses only selected slots and never credits a section as stable full run',async()=>{
+    const paths=await temporaryPaths(),client=clientFixture()
+    const {options}=runOptions(paths,client,{requestBudget:10,recoverySection:{start,stationIds,keys:[keys[2],keys[0]]}})
+    const result=await runWaipuSync(options)
+    expect(result).toMatchObject({status:'section_complete',metrics:{slotsConsidered:42,slotsPlanned:2,slotsProcessed:2,requestsStarted:4},promotion:{stableRuns:0,eligibleForNextStage:false,automaticPromotion:false}})
+    expect(client.getGrid.mock.calls.map(args=>args[0])).toEqual([stationIds[2],stationIds[0]])
+    const doc=JSON.parse(await readFile(paths.statePath))
+    expect(Object.keys(doc.slots)).toEqual([keys[2],keys[0]])
+  })
+  it('preserves actual budget and refuses stale selected tasks on resume',async()=>{
+    const paths=await temporaryPaths(),client=clientFixture()
+    const {options}=runOptions(paths,client,{requestBudget:3,recoverySection:{start,stationIds,keys}})
+    expect(await runWaipuSync(options)).toMatchObject({status:'paused_request_budget',metrics:{requestsStarted:3,slotsProcessed:1}})
+    const next=clientFixture()
+    const retry=runOptions(paths,next,{requestBudget:10,recoverySection:{start,stationIds,keys}})
+    expect(await runWaipuSync(retry.options)).toMatchObject({status:'failed_closed'})
+    expect(next.getGrid).not.toHaveBeenCalled()
+  })
+  it('rejects inventory drift and invalid selection without fetching grid payloads',async()=>{
+    for(const section of [{start,stationIds:[...stationIds.slice(0,6),'unknown'],keys},{start,stationIds,keys:['unknown|'+start]}]){
+      const paths=await temporaryPaths(),client=clientFixture()
+      const {options}=runOptions(paths,client,{requestBudget:10,recoverySection:section})
+      expect((await runWaipuSync(options)).status).toBe('failed_closed')
+      expect(client.getGrid).not.toHaveBeenCalled()
+    }
+  })
+  it('does not bypass stage or circuit admission',async()=>{
+    const paths=await temporaryPaths(),client=clientFixture()
+    const section={start,stationIds,keys}
+    const {options}=runOptions(paths,client,{requestBudget:10,recoverySection:section,resetCircuit:true})
+    await expect(runWaipuSync(options)).rejects.toThrow('WAIPU_RECOVERY_SECTION_INVALID')
+    expect(client.getStations).not.toHaveBeenCalled()
+  })
+})
