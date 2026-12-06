@@ -26,3 +26,12 @@ The old isolated Waipu/Joyn pilot caps are still 150/120 HTTP. Do not silently r
 5. Assemble full cross-source reference receipt including source completeness, matcher and output reconciliation, rollback and readback. Publication remains gated; no automatic nightly reactivation. Explicit acceptance before closing AP00 and starting cloud migration.
 
 The live 14-day test and cross-source reference are still outstanding. This PR only strengthens the existing isolated three-day check and documents the plan.
+
+
+## Fixed-scope offline contract
+
+`scripts/epg-recovery-scope.mjs` defines a deterministic SHA-256 scope for source, supported day count, UTC start/end, creation time, sorted unique station identities and Waipu stage. Task keys follow the existing adapters: Waipu station + four-hour ISO slot, Joyn six-hour epoch-millisecond window. Full Waipu scope enumerates 19,152 tasks; full Joyn scope 56 windows.
+
+Receipts are metadata for independently validated cache payloads (task key, payload SHA-256, actual checked timestamp). The contract rejects unknown/duplicate tasks, invalid dates or hashes, losses, timestamp regressions, unexplained same-timestamp payload replacement and zero forward progress. A new UTC day fails closed instead of silently shifting the horizon or spoofing the provider clock. Refreshed payloads with later timestamps remain distinguishable from new tasks. Acquisition completion is not proof of programme coverage or publication authorization.
+
+Six offline tests include synthetic four-part interruption/continuation across all 19,152 Waipu tasks. This is a scope and reconciliation contract, not yet the durable archive, provider-adapter integration, actual source-budget enforcement or TTL validation. Existing production adapters, checkpoints, request gates and stage approvals are unchanged. Next step: independently derive receipts from the original validated cache files and bind them to a private, separately named archive with integrity and CAS readback; handle admission, circuit persistence and source-specific TTL before live continuation.
