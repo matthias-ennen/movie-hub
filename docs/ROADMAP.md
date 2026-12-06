@@ -1,6 +1,20 @@
 # Movie Hub – Roadmap
 
-## Verbindlicher aktueller Fahrplan – 30.11.2026
+## Verbindlicher aktueller Fahrplan – 06.12.2026 (Nutzerfreigabe)
+
+Führende Entscheidung: [Gemeinsame Datenpipeline und Cloud-Zielarchitektur](PIPELINE_ARCHITECTURE.md).
+
+1. **AP 00 / #922 aktiv:** Stabilisierung technisch abschließen; gemeinsamer portabler Wiederanlauf, reale EPG-/Adapter-Nachweise und integrierter manueller Referenzlauf mit Publikation/Readback, Restgrenzen und ausdrücklicher Zwischenabnahme.
+2. **AP 01 / #923:** Cloud-Migration und Pipeline-Vereinfachung, gemeinsamer Runner, isolierte manuelle GitHub-Tests, eigenständige Cloud-Produktion, Parität/Kosten/Betriebsabnahme.
+3. **AP 02:** Effizienz und unabhängige Quellen (offene Infrastrukturanteile #838 Phase A, unter #271).
+4. **AP 03:** #885 fachlichen Wiedereinstieg fortsetzen, #889 gemeinsamen Matcher-Kern entwickeln; verbleibende fachliche Phase A.
+5. **AP 04:** #858 YouTube; **AP 05:** #838 Phase C Curated Adapter; **AP 06:** #391 Prime Video und später weitere Quellen.
+
+Keine neuen parallelen Issues oder fachliche Abnahmen. AP 02–06 sind Planungsblöcke, bestehende Issues bleiben offen. Ältere Reihenfolge ist historisch; die fachlichen Anforderungen bleiben. GitHub-Datenzeittrigger pausiert, Full bis Migration ausschließlich expliziter produktiver Referenzlauf; keine Änderung von Auth, Datenrechten oder Sichtbarkeit.
+
+---
+
+## Historischer Fahrplan – 30.11.2026 (ersetzt am 06.12.2026)
 
 1. **Aktiv: [#922 – AP 00 Ist-Zustand stabilisieren](https://github.com/matthias-ennen/movie-hub/issues/922).** Wiederanlauf nach längeren Pausen, kontrollierter Neuaufbau, vollständiger GitHub-Referenzlauf, dokumentierte Nutzer-Zwischenabnahme.
 2. **Danach: [#923 – AP 01 Google Cloud Production Pipeline](https://github.com/matthias-ennen/movie-hub/issues/923).** Gemeinsame versionierte Logik, isolierte manuelle GitHub-Testpipeline, eigenständige Cloud-Produktion und abgesicherte GitHub-Steuerung, Cloud-Referenzlauf und Nutzerabnahme.
