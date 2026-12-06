@@ -154,6 +154,10 @@ describe('AP00 mixed-exclusive continuation windows',()=>{
   function windowFixture(){
     const f=fixtures()
     for(let i=0;i<30;i++)f.checkpoint.entries[i].videoIds.push('Y0000099999')
+    // Keep one globally conflict-free nonbadged entry: the inherited baseline
+    // gate requires a nonempty safe mapping, just as in the actual checkpoint.
+    f.checkpoint.entries.push({tmdbId:32,videoIds:['Y0000000032'],
+      provenance:[{kind:'published-editorial-playlist-hint',runId:123}]})
     return f
   }
   it('resumes at the next disjoint offset and reconciles final partial section',async()=>{
@@ -164,6 +168,13 @@ describe('AP00 mixed-exclusive continuation windows',()=>{
       sections:1,excludedSharedReferences:4,selectedCandidateIds:4,requestedCandidateIds:4,tmdbCalls:9,videosListCalls:1,
       searchCalls:0,checkpointWrites:0,publicationAuthorized:false})
     expect(f.youtubeApi.mock.calls[0][1].id).not.toContain('Y0000099999')
+  })
+  it('preserves the inherited fail-closed gate when the entire checkpoint is collision-affected',async()=>{
+    const f=windowFixture()
+    f.checkpoint.entries.pop()
+    await expect(runMixedRecoveryWindow({...f,expectedFilms:29,expectedSha256:'0'.repeat(64),startOffset:25,sections:1})).rejects.toThrow('G2_GLOBAL_CACHED_SOURCE_INVALID')
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
   })
   it('checks exact hash and bounds before API calls',async()=>{
     const f=windowFixture(),p=planKnownRecovery({...f,cohort:'mixed-exclusive'})
