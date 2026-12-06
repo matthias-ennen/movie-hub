@@ -1,6 +1,15 @@
 name: Isolated YouTube known recovery (zero searches)
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [pilot, scope]
+        default: pilot
+      expected_films:
+        description: Exact conflict-free film count for scope mode
+        type: string
+        default: '262'
   push:
     branches: [main]
     paths:
@@ -9,12 +18,12 @@ permissions:
   contents: read
 jobs:
   recovery:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]'))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]') || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')))) }}
     concurrency:
       group: firebase-production
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -38,8 +47,10 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
       - name: Restore private candidates read only
         run: node scripts/youtube-g2-durable-candidate-checkpoint.mjs read
-      - name: Recheck at most 25 conflict-free films using existing IDs only
+      - name: Recheck bounded conflict-free scope in groups of at most 25 using existing IDs only
         env:
+          AP00_YOUTUBE_SCOPE_MODE: ${{ (inputs.mode == 'scope' || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')) && 'scope' || 'pilot' }}
+          AP00_YOUTUBE_EXPECTED_FILMS: ${{ inputs.expected_films || '262' }}
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
         run: node scripts/run-isolated-youtube-known-recovery.mjs
       - name: Remove private candidate data
