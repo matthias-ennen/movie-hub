@@ -534,3 +534,82 @@ describe('isolated EPG durable archive',()=>{
     await expect(downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,expectedSha256:first.sha256})).rejects.toThrow('snapshot changed')
   })
 })
+
+
+import {runEpgRecoverySection} from '../scripts/epg-recovery-handoff.mjs'
+describe('shared isolated EPG handoff section',()=>{
+  async function seed(source){
+    const fixture=await epgFixture(source),bucket=fakeBucket()
+    await fixture.stage()
+    const saved=await uploadCheckpoint({root:fixture.root,group:fixture.group,bucket,expectedGeneration:'0'})
+    return {fixture,bucket,saved}
+  }
+  async function addWindow({directory,scope,selected},now){
+    const checkpointPath=join(directory,'checkpoint.json')
+    const doc=JSON.parse(await readFile(checkpointPath))
+    for(const key of selected){
+      if(scope.source==='joyn'){
+        const [from,to]=key.split('_').map(Number),fetchedAt=new Date(now).toISOString()
+        await put(directory,'cache/'+key+'.json',{from,to,fetchedAt,items:[]})
+        doc.windows[key]={fetchedAt,count:0,inventory:JSON.stringify(scope.stationIds)}
+      }else{
+        const [stationId,slotStart]=key.split('|'),lastCheckedAt=new Date(now).toISOString()
+        const immutable=Date.parse(slotStart)+4*3600000<=now
+        const cache=new WaipuEpgCache({root:join(directory,'cache'),now:()=>now})
+        await cache.write('grid',key,{value:[]},{immutable})
+        doc.slots[key]={stationId,slotStart,lastCheckedAt,immutable,programCount:0}
+      }
+    }
+    await put(directory,'checkpoint.json',doc)
+    return {status:'paused-budget'}
+  }
+  it.each(['waipu','joyn'])('resumes %s from verified bytes, commits only bounded planned work and reads back',async source=>{
+    const {fixture,bucket,saved}=await seed(source)
+    const now=epgNow+60000
+    const options={group:fixture.group,bucket,stationIds:fixture.scope.stationIds,maxTasks:2,clock:()=>now,execute:x=>addWindow(x,now)}
+    const first=await runEpgRecoverySection({...options,expectedSha256:saved.sha256})
+    expect(first).toMatchObject({passed:true,status:'paused-budget',selected:2,checkpointWrites:1,publicationAuthorized:false,progress:{added:2,lost:0}})
+    const second=await runEpgRecoverySection({...options,expectedSha256:first.sha256})
+    expect(second.progress.added).toBe(2)
+    expect(second.progress.pending).toBe(first.progress.pending-2)
+    expect(second.sha256).not.toBe(first.sha256)
+    await expect(runEpgRecoverySection({...options,expectedSha256:saved.sha256})).rejects.toThrow('snapshot changed')
+  })
+  it('rolls the UTC scope between sections and preserves overlapping tasks',async()=>{
+    const {fixture,bucket,saved}=await seed('joyn')
+    const firstNow=epgNow+60000
+    const options={group:fixture.group,bucket,stationIds:fixture.scope.stationIds,maxTasks:8}
+    const first=await runEpgRecoverySection({...options,expectedSha256:saved.sha256,clock:()=>firstNow,execute:x=>addWindow(x,firstNow)})
+    const tomorrow=Date.parse('2026-12-07T01:00:00Z')
+    const second=await runEpgRecoverySection({...options,expectedSha256:first.sha256,clock:()=>tomorrow,execute:x=>addWindow(x,tomorrow)})
+    expect(second.previousScopeSha256).toBe(first.scopeSha256)
+    expect(second.scopeSha256).not.toBe(first.scopeSha256)
+    expect(second.progress.lost).toBe(0)
+    expect(second.progress.added).toBe(7)
+    expect(second.progress.refreshed).toBe(1)
+  })
+  it('rejects no progress, unplanned tasks, lost current records and inventory drift without publishing a pointer',async()=>{
+    const {fixture,bucket,saved}=await seed('joyn')
+    const now=epgNow+60000
+    const options={group:fixture.group,bucket,stationIds:fixture.scope.stationIds,maxTasks:1,clock:()=>now,expectedSha256:saved.sha256}
+    await expect(runEpgRecoverySection({...options,stationIds:['x'],execute:()=>{throw Error('must not execute')}})).rejects.toThrow('EPG_HANDOFF_INVENTORY_CHANGED')
+    await expect(runEpgRecoverySection({...options,execute:async()=>({status:'complete'})})).rejects.toThrow('EPG_HANDOFF_NO_PROGRESS')
+    await expect(runEpgRecoverySection({...options,execute:async x=>addWindow({...x,selected:[...x.selected,expectedEpgRecoveryTasks(x.scope,now).at(-1)]},now)})).rejects.toThrow('EPG_HANDOFF_UNPLANNED_CHANGE')
+    await expect(runEpgRecoverySection({...options,execute:async x=>{
+      await addWindow(x,now)
+      const doc=JSON.parse(await readFile(join(x.directory,'checkpoint.json')))
+      delete doc.windows[expectedEpgRecoveryTasks(x.scope,now)[0]]
+      await put(x.directory,'checkpoint.json',doc)
+      return {status:'paused-budget'}
+    }})).rejects.toThrow('EPG_HANDOFF_PROGRESS_LOSS')
+    expect((await downloadCheckpoint({root:fixture.root,group:fixture.group,bucket,apply:false,expectedSha256:saved.sha256})).sha256).toBe(saved.sha256)
+  })
+  it('blocks archived source circuit before executing any adapter',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await put(f.sourceDirectory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    await expect(runEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('EPG_HANDOFF_ADMISSION_BLOCKED')
+  })
+})
