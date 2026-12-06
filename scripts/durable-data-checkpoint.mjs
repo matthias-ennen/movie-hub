@@ -11,8 +11,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { TMDB_REFERENCE_PATH, validateTmdbBaselineReference } from './tmdb-baseline-reference.mjs'
 import { SEASON_RECOVERY_PATH, SEASON_RECOVERY_FILES, validateSeasonRecoveryDirectory } from './tmdb-season-recovery-bundle.mjs'
 
+import { EPG_RECOVERY_GROUPS, epgRecoveryPath, allowedEpgRecoveryEntry, validateEpgRecoveryDirectory } from './epg-recovery-bundle.mjs'
+
 const exec = promisify(execFile)
 const files = {
+  ...Object.fromEntries(EPG_RECOVERY_GROUPS.map(group=>[group,[epgRecoveryPath(group)]])),
   waipu: [
     'artifacts/waipu-sync',
     'artifacts/waipu-live/match-decisions.json',
@@ -24,6 +27,7 @@ const files = {
   joyn: ['artifacts/joyn-sync', 'artifacts/joyn-live/match-cache.json', 'artifacts/joyn-live/lookup-cache.json', 'artifacts/joyn-live/metadata-cache.json'],
 }
 const required = {
+  ...Object.fromEntries(EPG_RECOVERY_GROUPS.map(group=>[group,epgRecoveryPath(group)+'/receipt.json'])),
   waipu: 'artifacts/waipu-sync/checkpoint.json',
   tmdb: 'artifacts/tmdb-data/state.json',
   'tmdb-season-recovery': SEASON_RECOVERY_PATH + '/receipt.json',
@@ -53,6 +57,7 @@ async function optionalPaths(root, group) {
     }
   }
   if (group === 'tmdb-season-recovery') await validateSeasonRecoveryDirectory(resolve(root, SEASON_RECOVERY_PATH))
+  if (EPG_RECOVERY_GROUPS.includes(group)) await validateEpgRecoveryDirectory(resolve(root,epgRecoveryPath(group)),group)
   if (!present.includes(required[group]) && group === 'tmdb') throw new Error('Committed TMDB checkpoint missing.')
   if (['waipu', 'joyn'].includes(group) && !await exists(resolve(root, required[group]))) throw new Error(`${group} checkpoint missing.`)
   return present
@@ -71,6 +76,7 @@ async function exists(path) {
 function allowedEntry(group, path) {
   if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').includes('..')) return false
   const normalized = path.replace(/\/$/, '')
+  if (EPG_RECOVERY_GROUPS.includes(group)) return allowedEpgRecoveryEntry(group,normalized)
   if (group === 'tmdb-season-recovery') return [SEASON_RECOVERY_PATH, ...['receipt.json','search-details','series-details',...SEASON_RECOVERY_FILES].map(p=>SEASON_RECOVERY_PATH+'/'+p)].includes(normalized)
   return paths(group).some((entry) => normalized === entry || (
     ['artifacts/waipu-sync', 'artifacts/joyn-sync'].includes(entry) && normalized.startsWith(`${entry}/`)
@@ -87,6 +93,11 @@ async function checkRegularTree(root) {
 }
 
 async function validateExtracted(root, group) {
+  if (EPG_RECOVERY_GROUPS.includes(group)) {
+    await checkRegularTree(resolve(root,'artifacts'))
+    await validateEpgRecoveryDirectory(resolve(root,epgRecoveryPath(group)),group)
+    return
+  }
   if (group === 'tmdb-season-recovery') {
     await checkRegularTree(resolve(root, 'artifacts'))
     await validateSeasonRecoveryDirectory(resolve(root, SEASON_RECOVERY_PATH))
@@ -175,18 +186,21 @@ export async function inspectArchive({ archive, sha256, group }) {
 export async function applyArchive({ root, archive, sha256, group }) {
   const staging = await inspectArchive({ archive, sha256, group })
   try {
-    if (group === 'tmdb-season-recovery') {
-      // Only a new recovery directory may receive this isolated pilot snapshot.
-      const target=resolve(root,SEASON_RECOVERY_PATH)
-      try { await lstat(target); throw Error('Season recovery destination already exists.') }
+    if (group === 'tmdb-season-recovery' || EPG_RECOVERY_GROUPS.includes(group)) {
+      // Only a new recovery directory may receive an isolated snapshot.
+      const season=group==='tmdb-season-recovery'
+      const recoveryPath=season?SEASON_RECOVERY_PATH:epgRecoveryPath(group)
+      const target=resolve(root,recoveryPath)
+      try { await lstat(target); throw Error(season?'Season recovery destination already exists.':'EPG recovery destination already exists.') }
       catch(error) { if(error.code!=='ENOENT')throw error }
       await mkdir(dirname(target),{recursive:true})
       const temporary=await mkdtemp(join(dirname(target),'.season-checkpoint-'))
       try {
         const next=join(temporary,'next')
-        await cp(resolve(staging,SEASON_RECOVERY_PATH),next,{recursive:true})
-        await validateSeasonRecoveryDirectory(next)
-        try { await lstat(target); throw Error('Season recovery destination already exists.') }
+        await cp(resolve(staging,recoveryPath),next,{recursive:true})
+        if(season)await validateSeasonRecoveryDirectory(next)
+        else await validateEpgRecoveryDirectory(next,group)
+        try { await lstat(target); throw Error(season?'Season recovery destination already exists.':'EPG recovery destination already exists.') }
         catch(error) { if(error.code!=='ENOENT')throw error }
         await rename(next,target)
       }finally{await rm(temporary,{recursive:true,force:true})}
