@@ -108,3 +108,44 @@ it('dispatches scope mode only in CLI, never recursively inside section processi
   expect(cli).toContain("mode==='scope'?runKnownRecoveryScope:runKnownRecovery")
   expect(cli).toContain('const report=await execute(')
 })
+
+describe('AP00 mixed-exclusive pilot',()=>{
+  function mixedFixture(){
+    const f=fixtures()
+    // ID 1 is shared by film 1, film 3 and nonbadged film 31.
+    f.checkpoint.entries[0].videoIds.push('Y0000001001')
+    f.checkpoint.entries[2].videoIds.push('Y0000000001')
+    // Film 4 and film 5 have only shared IDs.
+    f.checkpoint.entries[3].videoIds=['Y0000000005']
+    return f
+  }
+  it('selects only mixed films and removes all shared IDs against the entire checkpoint',()=>{
+    const f=mixedFixture(),p=planKnownRecovery({...f,cohort:'mixed-exclusive'})
+    expect(p.eligible).toBe(2)
+    expect(p.selected).toEqual([1,3])
+    expect([...p.known]).toEqual([[1,['Y0000001001']],[3,['Y0000000003']]])
+    expect(p.excludedSharedReferences).toBe(2)
+    expect(planKnownRecovery(f).eligible).toBe(26)
+  })
+  it('reviews only exclusive IDs without mutating checkpoint or implying verified offers',async()=>{
+    const f=mixedFixture(),before=JSON.stringify(f.checkpoint)
+    const result=await runKnownRecovery({...f,cohort:'mixed-exclusive',expectedFilms:2})
+    expect(result).toMatchObject({passed:true,cohort:'mixed-exclusive',eligibleFilms:2,reviewedFilms:2,
+      excludedSharedReferences:2,selectedCandidateIds:2,requestedCandidateIds:2,tmdbCalls:5,videosListCalls:1,
+      searchCalls:0,independentlyVerifiedDeOffers:0,directLinksVerified:0,checkpointWrites:0,publicationAuthorized:false})
+    expect(new Set(f.youtubeApi.mock.calls[0][1].id.split(','))).toEqual(new Set(['Y0000001001','Y0000000003']))
+    expect(JSON.stringify(f.checkpoint)).toBe(before)
+    expect(JSON.stringify(result)).not.toContain('Y0000001001')
+  })
+  it('rejects a changed mixed scope before source calls',async()=>{
+    const f=mixedFixture()
+    await expect(runKnownRecovery({...f,cohort:'mixed-exclusive',expectedFilms:3})).rejects.toThrow('AP00_YOUTUBE_MIXED_SCOPE_CHANGED')
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
+  })
+  it('does not accept a returned shared candidate ID',async()=>{
+    const f=mixedFixture()
+    f.youtubeApi.mockResolvedValueOnce({items:[{id:'Y0000000001'}]})
+    await expect(runKnownRecovery({...f,cohort:'mixed-exclusive',expectedFilms:2})).rejects.toThrow('AP00_YOUTUBE_VIDEO_RESPONSE_SCOPE')
+  })
+})
