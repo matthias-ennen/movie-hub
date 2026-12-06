@@ -312,7 +312,7 @@ function cacheKey(kind, key) {
   return createHash('sha256').update(`${kind}\n${key}`).digest('hex')
 }
 
-function recordPath(root, kind, key) {
+export function recordPath(root, kind, key) {
   return resolve(root, kind, `${cacheKey(kind, key)}.json`)
 }
 
