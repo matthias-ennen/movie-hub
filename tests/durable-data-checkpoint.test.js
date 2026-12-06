@@ -850,3 +850,49 @@ describe('original adapter integrated private EPG continuation',()=>{
     }
   })
 })
+
+
+import {runIsolatedEpgSeed} from '../scripts/run-isolated-epg-seed.mjs'
+describe('isolated EPG zero-source cold seed',()=>{
+  async function production(source,{blocked=false}={}){
+    const root=await workspace(),bucket=fakeBucket()
+    const directory='artifacts/'+source+'-sync'
+    const circuit={automaticRunsDisabled:blocked,blockedUntil:null}
+    const at=new Date(Date.now()-60000).toISOString()
+    if(source==='waipu'){
+      await put(root,directory+'/checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,circuit,slots:{},stableRunsByStage:{100:7}})
+    }else{
+      const from=Math.floor(Date.parse(at)/21600000)*21600000,to=from+21600000,key=from+'_'+to
+      await put(root,directory+'/checkpoint.json',{kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{[key]:{fetchedAt:at,count:0,inventory:'["a","b"]'}}})
+      await put(root,directory+'/cache/'+key+'.json',{from,to,fetchedAt:at,items:[]})
+      await put(root,directory+'/source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit})
+    }
+    const pointer=await uploadCheckpoint({root,group:source,bucket,expectedGeneration:'0'})
+    return {root,bucket,pointer}
+  }
+  it.each(['waipu','joyn'])('seeds empty %s target with historical provenance, leaving production untouched',async source=>{
+    const f=await production(source)
+    const result=await runIsolatedEpgSeed({source,bucket:f.bucket})
+    const count=source==='waipu'?19152:56
+    expect(result).toMatchObject({passed:true,expectedTasks:count,missing:count,stations:source==='waipu'?228:2,days:14,
+      sourceRequests:0,isolatedCheckpointWrites:1,productionWrites:0,publicationAuthorized:false,liveAdmission:false,referenceSha256:f.pointer.sha256})
+    expect((await downloadCheckpoint({root:f.root,group:source,bucket:f.bucket,apply:false})).sha256).toBe(f.pointer.sha256)
+    const root=await workspace(),group='epg-'+source+'-recovery'
+    await downloadCheckpoint({root,group,bucket:f.bucket,expectedSha256:result.sha256})
+    const doc=JSON.parse(await readFile(join(root,epgRecoveryPath(group),'state/checkpoint.json')))
+    expect(doc.recoverySeed).toMatchObject({referenceSha256:f.pointer.sha256,liveAdmission:false})
+    if(source==='waipu')expect(doc.stableRunsByStage[100]).toBe(0)
+    await expect(runIsolatedEpgSeed({source,bucket:f.bucket})).rejects.toThrow('EPG_SEED_ALREADY_EXISTS')
+  })
+  it('refuses blocked production circuit and retained execution history',async()=>{
+    const f=await production('joyn',{blocked:true})
+    await expect(runIsolatedEpgSeed({source:'joyn',bucket:f.bucket})).rejects.toThrow('EPG_SEED_SOURCE_CIRCUIT_BLOCKED')
+    f.bucket.objects.set('pipeline-execution/v1/epg-joyn-recovery/journal.json',Buffer.from('{}'))
+    await expect(runIsolatedEpgSeed({source:'joyn',bucket:f.bucket})).rejects.toThrow('EPG_SEED_EXECUTION_HISTORY')
+  })
+  it('refuses a stale production reference without opening a new recovery group',async()=>{
+    const f=await production('waipu')
+    await expect(runIsolatedEpgSeed({source:'waipu',bucket:f.bucket,clock:()=>Date.now()+31*86400000})).rejects.toThrow('EPG_SEED_REFERENCE_STALE')
+    expect(await downloadCheckpoint({root:f.root,group:'epg-waipu-recovery',bucket:f.bucket,apply:false})).toBeNull()
+  })
+})
