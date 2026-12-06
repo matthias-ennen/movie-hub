@@ -81,8 +81,42 @@ Verified cumulative mixed coverage: [0,925), 925/1,364; 386 single, 38 multiple,
 
 Verified cumulative mixed coverage: [0,1225), 1,225/1,364; 522 single, 51 multiple, 650 weak, 2 no candidate. Combined with the separate 262-film conflict-free scope: 1,487/1,626 films reviewed, 725 single, 69 multiple, 690 weak, 3 no candidate. No independently verified playback or offers; no writes.
 
-## Next requested window
+## Verified continuation 5 (final)
 
-Start at offset 1225, using the exact same input hash and eligible count. The final window ends at offset 1364 and contains 139 films across six sections (five full sections and one partial section). Maximum 306 TMDB GET and 30 videos.list requests, no searches or retries. Stop on any error or input change. The offset is not a durable cursor; only verified run receipts establish completed intervals.
+| Field | Value |
+|---|---|
+| Run | [47649490648](https://github.com/matthias-ennen/movie-hub/actions/runs/47649490648) |
+| Verified at (UTC) | 2026-12-06 12:30:16 |
+| Verified interval (zero-based, end exclusive) | [1225,1364) |
+| Reviewed / sections | 139 / 6 |
+| Single / multiple / weak / no candidate / no offer | 66 / 7 / 65 / 1 / 0 |
+| Exclusive IDs requested | 391 |
+| Shared references excluded | 634 |
+| TMDB GET / videos.list / search.list | 284 / 12 / 0 |
+| Input SHA-256 | `5c1b606a3b9580010fcd7c692df791e535c0335aee8f0b0934f3c82b60251e8b` |
 
-Subsequent windows must be explicitly requested from the last verified end offset, using the same hash. A receipt-only change does not itself authorize a run; an exact once marker or manual dispatch is required. Never count an incomplete window as complete. After a successful final receipt, consolidate all verified intervals and aggregate candidate outcomes; do not infer playback verification or authorize production publication.
+## Consolidated result – complete exclusive-candidate scope
+
+The mixed intervals [0,25), [25,325), [325,625), [625,925), [925,1225), [1225,1364) are contiguous and disjoint. All receipts share the exact input fingerprint above. The separate conflict-free run [47631922742](https://github.com/matthias-ennen/movie-hub/actions/runs/47631922742) uses the same fingerprint. Its first 25 films replace the preliminary conflict-free pilot in aggregate accounting.
+
+| Metric | Conflict-free | Mixed | Total |
+|---|---:|---:|---:|
+| Reviewed | 262 | 1364 | 1626 |
+| Sections | 11 | 55 | 66 |
+| Single candidate | 203 | 588 | 791 |
+| Multiple editions | 18 | 58 | 76 |
+| Weak/unresolved | 40 | 715 | 755 |
+| No candidate | 1 | 3 | 4 |
+| No current TMDB offer | 0 | 0 | 0 |
+| Exclusive IDs requested | 412 | 3612 | 4024 |
+| Shared references excluded | 0 | 6272 | 6272 |
+| TMDB GET | 535 | 2783 | 3318 |
+| videos.list | 11 | 110 | 121 |
+| search.list | 0 | 0 | 0 |
+| Independently verified DE offers | 0 | 0 | 0 |
+| Independently verified direct links | 0 | 0 | 0 |
+| Checkpoint writes | 0 | 0 | 0 |
+
+All 1626 films with exclusive candidates in the frozen 2979-film YouTube-badged index are reviewed. The remaining 394 shared-only films and 959 films without stored candidates are explicitly excluded; this is not a full catalog/direct-link recovery. No candidate records were deleted, changed, or published. No raw review artifacts were retained by these isolated runs; only aggregate evidence is available. The final review and associated Main CI, Android APK and regular code deployment succeeded.
+
+**No further mixed windows are requested.** Next AP00 work: verify full EPG recovery scope and assemble the cross-source reference evidence, subject to existing source budgets, failure gates and explicit publication authorization. Do not interpret candidate counts as approved direct links or expand the matcher scope here.
