@@ -1,5 +1,5 @@
 /** AP00: portable isolated EPG archive; no network or publication. */
-import {lstat,readdir,readFile,writeFile,mkdir,mkdtemp,cp,rename,rm} from 'node:fs/promises'
+import {lstat,readdir,readFile,writeFile,mkdir,mkdtemp,rename,rm} from 'node:fs/promises'
 import {join,dirname,relative,sep} from 'node:path'
 import {createHash} from 'node:crypto'
 import {recordPath} from './waipu-public-data.mjs'
