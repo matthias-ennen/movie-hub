@@ -1,5 +1,11 @@
 # Movie Hub – Architekturentscheidungen
 
+## ADR-013 – Gemeinsamer Pipeline-Runner und Cloud-Produktion
+
+Status: entschieden, Umsetzung gestuft (06.12.2026, Nutzerfreigabe).
+
+[Verbindliche Architekturentscheidung und Roadmap](PIPELINE_ARCHITECTURE.md). Ein gemeinsamer Runner und bestehende Adapter; wiederverwendbare Task-/Restore-/Budget-/Circuit-/Fortschrittslogik, rollierende produktive EPG-Horizonte, explizite Publikation/Readback. GitHub-Test und Cloud-Produktion verwenden dieselbe Logik mit getrennten Zuständen/Berechtigungen. Kein Big-Bang-Umbau. AP 00 technisch und mit Nutzerabnahme abschließen, danach AP 01, anschließend Effizienz und Matcher. ADR-006 bleibt hinsichtlich validierter atomarer Veröffentlichung gültig; GitHub als produktiver Ausführungsort und starre tägliche Vollbeschaffung sind nicht mehr das langfristige Ziel. Automatisierung erst separat freigeben.
+
 ## ADR-001 – Firebase statt GitHub Pages als Plattformbasis
 
 Status: entschieden
