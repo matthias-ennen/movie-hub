@@ -33,8 +33,24 @@ This record covers an isolated, read-only review of globally exclusive candidate
 
 Verified cumulative mixed coverage: [0,325), 325/1,364; 119 single, 11 multiple, 195 weak. Combined with the separate 262-film conflict-free scope: 587/1,626 films reviewed, 322 single, 29 multiple, 235 weak, 1 no candidate. No independently verified playback or offers; no writes.
 
+## Verified continuation 2
+
+| Field | Value |
+|---|---|
+| Run | [47641661013](https://github.com/matthias-ennen/movie-hub/actions/runs/47641661013) |
+| Verified at (UTC) | 2026-12-06 11:08:47 |
+| Verified interval (zero-based, end exclusive) | [325,625) |
+| Reviewed / sections | 300 / 12 |
+| Single / multiple / weak / no candidate / no offer | 142 / 14 / 143 / 1 / 0 |
+| Exclusive IDs requested | 786 |
+| Shared references excluded | 1,253 |
+| TMDB GET / videos.list / search.list | 612 / 24 / 0 |
+| Input SHA-256 | `5c1b606a3b9580010fcd7c692df791e535c0335aee8f0b0934f3c82b60251e8b` |
+
+Verified cumulative mixed coverage: [0,625), 625/1,364; 261 single, 25 multiple, 338 weak, 1 no candidate. Combined with the separate 262-film conflict-free scope: 887/1,626 films reviewed, 464 single, 43 multiple, 378 weak, 2 no candidate. No independently verified playback or offers; no writes.
+
 ## Next requested window
 
-Start at offset 325, using the exact same input hash and eligible count. Up to 12 disjoint sections of 25 films, end offset 625. Maximum 612 TMDB GET and 60 videos.list requests, no searches or retries. Stop on any error or input change. The offset is not a durable cursor; only verified run receipts establish completed intervals.
+Start at offset 625, using the exact same input hash and eligible count. Up to 12 disjoint sections of 25 films, end offset 925. Maximum 612 TMDB GET and 60 videos.list requests, no searches or retries. Stop on any error or input change. The offset is not a durable cursor; only verified run receipts establish completed intervals.
 
 Subsequent windows must be explicitly requested from the last verified end offset, using the same hash. A receipt-only change does not itself authorize a run; an exact once marker or manual dispatch is required. Never count an incomplete window as complete.
