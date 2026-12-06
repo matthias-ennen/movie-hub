@@ -7,6 +7,11 @@ const DAY = 86400000
 const HOUR = 3600000
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
 
+// Shared by acquisition and read-only recovery observation.
+export function joynWindowMaxAgeMs(from,now){
+  return from < now + 2 * DAY ? 6 * HOUR : 3 * DAY
+}
+
 export function joynImportHorizon(now = Date.now(), days = 14) {
   const duration = parseEpgDays(days)
   const start = new Date(now).toISOString().slice(0, 10) + 'T00:00:00.000Z'
@@ -114,7 +119,7 @@ export async function syncJoynEpg({
       activeKeys.add(key)
       const file = resolve(directory, 'cache', `${key}.json`)
       const previous = checkpoint.windows[key]
-      const maxAge = from < now + 2 * DAY ? 6 * HOUR : 3 * DAY
+      const maxAge = joynWindowMaxAgeMs(from,now)
       let items
       if (previous?.inventory === inventory && now - Date.parse(previous.fetchedAt) >= 0 && now - Date.parse(previous.fetchedAt) < maxAge) {
         const saved = await readJson(file, null)
