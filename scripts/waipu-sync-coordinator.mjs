@@ -292,7 +292,7 @@ function taskKey(stationId, slot) {
   return `${stationId}|${slot.toISOString()}`
 }
 
-function shouldProcessSlot(checkpoint, slot, now, nearFutureMs, refreshIntervalMs) {
+export function shouldProcessSlot(checkpoint, slot, now, nearFutureMs = DEFAULT_NEAR_FUTURE_HOURS * 3600000, refreshIntervalMs = DEFAULT_FUTURE_REFRESH_HOURS * 3600000) {
   if (!checkpoint) return true
   const slotEnd = slot.getTime() + WAIPU_SLOT_DURATION_MS
   if (slotEnd <= now) return !checkpoint.immutable
