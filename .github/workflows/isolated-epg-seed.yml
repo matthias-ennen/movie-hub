@@ -19,7 +19,7 @@ env:
   ISOLATED_EPG_SEED: 'true'
 jobs:
   seed:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-epg-seed-waipu-once]'))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-epg-seed-waipu-once]') != contains(github.event.head_commit.message, '[isolated-epg-seed-joyn-once]')))) }}
     runs-on: ubuntu-latest
     concurrency:
       group: firebase-production
@@ -47,5 +47,5 @@ jobs:
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
       - name: Initialize and verify isolated cold seed (zero source requests)
         env:
-          SEED_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'waipu' }}
+          SEED_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || (contains(github.event.head_commit.message, '[isolated-epg-seed-joyn-once]') && 'joyn' || 'waipu') }}
         run: node scripts/run-isolated-epg-seed.mjs "$SEED_SOURCE"
