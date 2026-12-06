@@ -779,3 +779,74 @@ describe('durable isolated pipeline execution admission',()=>{
     await expect(runAdmittedEpgRecoverySection({...options,expectedSha256:newer.sha256,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('PIPELINE_EXECUTION_REVIEW_REQUIRED')
   })
 })
+
+
+import {createEpgSectionTransport,runOriginalEpgRecoverySection} from '../scripts/epg-recovery-adapters.mjs'
+import {WAIPU_OFFICIAL_FIRST_100_STATIONS} from '../scripts/waipu-station-order.mjs'
+describe('original adapter integrated private EPG continuation',()=>{
+  const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'content-type':'application/json'}})
+  const joynRequest=(calls,stop=false)=>async(input,init)=>{
+    const u=new URL(input)
+    calls.push({host:u.hostname,operation:u.searchParams.get('operationName'),method:init.method||'GET'})
+    expect(init.redirect).toBe('error')
+    if(u.hostname==='auth.joyn.de')return response({access_token:'fixture'})
+    if(u.hostname==='www.joyn.de')return new Response('xApiKey:"'+'a'.repeat(32)+'"')
+    if(u.searchParams.get('operationName')==='LiveChannelsAndEPG')return response({data:{liveStreams:[{id:'a'},{id:'b'}]}})
+    if(u.searchParams.get('operationName')==='EpgEventsV2Enrichment')return stop?new Response('',{status:403}):response({data:{epgEventsV2:{items:[]}}})
+    throw Error('unexpected fixture destination')
+  }
+  it('counts auth, optional discovery and original Joyn EPG HTTP, commits selected tasks',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const result=await runOriginalEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:2,clock:()=>epgNow+60000,requestLimit:40,request:joynRequest(calls),sleep:async()=>{}})
+    expect(result).toMatchObject({passed:true,status:'complete',executionSettled:true,progress:{added:2,lost:0},transport:{sourceRequests:calls.length,stopReason:null}})
+    expect(calls.filter(x=>x.operation==='EpgEventsV2Enrichment')).toHaveLength(2)
+    expect(calls.filter(x=>x.host==='auth.joyn.de')).toHaveLength(1)
+    expect(calls.filter(x=>x.operation==='LiveChannelsAndEPG')).toHaveLength(1)
+  })
+  it('retains the original Joyn source guard 403 circuit through the admitted handoff',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const result=await runOriginalEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:2,clock:()=>epgNow+60000,requestLimit:40,request:joynRequest(calls,true),sleep:async()=>{}})
+    expect(result).toMatchObject({passed:false,status:'source-blocked',circuit:'blocked-manual',executionSettled:true,circuitPersisted:true,
+      transport:{sourceRequests:calls.length,stopReason:'EPG_TRANSPORT_HTTP_403'}})
+    expect(calls.filter(x=>x.operation==='EpgEventsV2Enrichment')).toHaveLength(1)
+  })
+  it('counts Waipu metadata plus selected grid calls using original client and coordinator',async()=>{
+    const root=await workspace(),sourceDirectory=join(root,'input'),group='epg-waipu-recovery',bucket=fakeBucket(),calls=[]
+    const stations=WAIPU_OFFICIAL_FIRST_100_STATIONS.slice(0,7).map(x=>({id:x.id,displayName:x.websiteName||x.name||x.id}))
+    const scope=createEpgRecoveryScope({source:'waipu',days:3,createdAt:epgAt,stationIds:stations.map(x=>x.id),stage:7})
+    await put(sourceDirectory,'checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,updatedAt:epgAt,circuit:epgCircuit,slots:{},
+      stableRunsByStage:{7:0,20:0,50:0,100:0,228:0},stableRunDatesByStage:{7:[],20:[],50:[],100:[],228:[]}})
+    await stageEpgRecovery({sourceDirectory,checkpointRoot:root,group,scope,now:epgNow})
+    const saved=await uploadCheckpoint({root,group,bucket,expectedGeneration:'0'})
+    const result=await runOriginalEpgRecoverySection({group,bucket,expectedSha256:saved.sha256,stationIds:scope.stationIds,maxTasks:3,
+      clock:()=>epgNow+60000,requestLimit:4,sleep:async()=>{},request:async(input,init)=>{
+        const u=new URL(input);calls.push(u.pathname)
+        expect(init.redirect).toBe('error')
+        if(u.pathname==='/station-config')return response(stations)
+        if(u.pathname==='/api/grid/info')return response({slots:['00','04','08','12','16','20'],slotDurationHours:4,timezone:'UTC'})
+        return response([])
+      }})
+    expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:2,lost:0},transport:{sourceRequests:4,stopReason:null}})
+    expect(calls).toHaveLength(4)
+  })
+  it('blocks forbidden destinations, redirects and excess transport starts independent of adapter counters',async()=>{
+    const calls=[]
+    const request=async(input,init)=>{calls.push(init);return response({})}
+    const transport=createEpgSectionTransport({source:'joyn',limit:1,request})
+    await transport.fetch('https://auth.joyn.de/auth/anonymous',{method:'POST',redirect:'follow'})
+    expect(calls[0].redirect).toBe('error')
+    await expect(transport.fetch('https://www.joyn.de/')).rejects.toThrow('EPG_TRANSPORT_LIMIT')
+    expect(calls).toHaveLength(1)
+    for(const url of ['https://api.joyn.de/graphql?operationName=SearchQ','https://other.invalid/','https://www.joyn.de:444/']){
+      const t=createEpgSectionTransport({source:'joyn',limit:1,request})
+      await expect(t.fetch(url)).rejects.toThrow('EPG_TRANSPORT_DESTINATION_BLOCKED')
+      expect(t.count()).toBe(0)
+    }
+  })
+})
