@@ -7,8 +7,9 @@ on:
       - .github/workflows/isolated-tmdb-season-handoff.yml
 permissions:
   contents: read
+# Keep seed and resume under one shared lock, but do not enqueue skipped runs.
 concurrency:
-  group: firebase-production
+  group: ${{ (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-season-handoff-once]')))) && 'firebase-production' || format('isolated-season-handoff-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 env:
   DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
