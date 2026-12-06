@@ -4,10 +4,10 @@ on:
     inputs:
       mode:
         type: choice
-        options: [pilot, scope]
+        options: [pilot, scope, mixed-pilot]
         default: pilot
       expected_films:
-        description: Exact conflict-free film count for scope mode
+        description: Exact eligible film count for scope or mixed-pilot mode
         type: string
         default: '262'
   push:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 jobs:
   recovery:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]') || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]') || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]') || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]')))) }}
     concurrency:
       group: firebase-production
       cancel-in-progress: false
@@ -47,10 +47,10 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
       - name: Restore private candidates read only
         run: node scripts/youtube-g2-durable-candidate-checkpoint.mjs read
-      - name: Recheck bounded conflict-free scope in groups of at most 25 using existing IDs only
+      - name: Recheck bounded film groups using globally exclusive stored IDs only
         env:
-          AP00_YOUTUBE_SCOPE_MODE: ${{ (inputs.mode == 'scope' || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')) && 'scope' || 'pilot' }}
-          AP00_YOUTUBE_EXPECTED_FILMS: ${{ inputs.expected_films || '262' }}
+          AP00_YOUTUBE_SCOPE_MODE: ${{ (inputs.mode == 'mixed-pilot' || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]')) && 'mixed-pilot' || (inputs.mode == 'scope' || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')) && 'scope' || 'pilot' }}
+          AP00_YOUTUBE_EXPECTED_FILMS: ${{ inputs.expected_films || (contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]') && '1364' || '262') }}
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
         run: node scripts/run-isolated-youtube-known-recovery.mjs
       - name: Remove private candidate data

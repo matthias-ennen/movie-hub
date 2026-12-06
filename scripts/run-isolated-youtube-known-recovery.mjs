@@ -7,7 +7,7 @@ import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {validateCandidateCheckpoint} from './youtube-g2-durable-candidate-checkpoint.mjs'
 import {assertKnownVideoLookup,KNOWN_NO_SEARCH_CHECKPOINT} from './youtube-g2-global-known-no-search-live.mjs'
-import {inventoryYoutubeRecovery} from './youtube-recovery-inventory.mjs'
+import {inventoryYoutubeRecovery,inventoryYoutubeCollisions} from './youtube-recovery-inventory.mjs'
 import {loadPublicMovieHubIndex,runTmdbFirstLinkPilot} from './youtube-g2-tmdb-first-link-pilot.mjs'
 import {getSecret,youtubeGet} from './youtube-api-smoke.mjs'
 
@@ -18,21 +18,34 @@ const ensure=(ok,code)=>{if(!ok)throw Error(code)}
 const badge=e=>Array.isArray(e.providerIds)&&e.providerIds.includes('youtube')||
   Array.isArray(e.providerOffers)&&e.providerOffers.some(p=>p?.id==='youtube')
 const statuses=['review-single-video-candidate','review-multiple-video-editions','review-weak-or-unresolved-videos','no-video-candidate','no-current-tmdb-de-youtube-offer']
-export function planKnownRecovery({checkpoint,publicIndex,now,offset=0}={}){
+export function planKnownRecovery({checkpoint,publicIndex,now,offset=0,cohort='conflict-free'}={}){
   const inventory=inventoryYoutubeRecovery({checkpoint,publicIndex,now})
   const entries=validateCandidateCheckpoint(checkpoint).entries
   const owners=new Map()
   for(const entry of entries)for(const id of entry.videoIds)owners.set(id,(owners.get(id)||0)+1)
   const badged=new Set(publicIndex.entries.filter(e=>e?.type==='movie'&&badge(e)&&String(e.title??'').trim()).map(e=>e.tmdbId))
-  const eligible=entries.filter(e=>badged.has(e.tmdbId)&&e.videoIds.every(id=>owners.get(id)===1))
-  ensure(eligible.length===inventory.badgedMoviesWithCollisionFreeCandidates&&eligible.length>0,'AP00_YOUTUBE_ELIGIBLE_SCOPE_INVALID')
+  ensure(['conflict-free','mixed-exclusive'].includes(cohort),'AP00_YOUTUBE_COHORT_INVALID')
+  const mixed=cohort==='mixed-exclusive'
+  const eligible=entries.filter(e=>{
+    if(!badged.has(e.tmdbId))return false
+    const unique=e.videoIds.filter(id=>owners.get(id)===1).length
+    return mixed?unique>0&&unique<e.videoIds.length:unique===e.videoIds.length
+  })
+  const expected=mixed?inventoryYoutubeCollisions({checkpoint,publicIndex,now}).badgedFilmClasses.mixed:
+    inventory.badgedMoviesWithCollisionFreeCandidates
+  ensure(eligible.length===expected&&eligible.length>0,'AP00_YOUTUBE_ELIGIBLE_SCOPE_INVALID')
   ensure(Number.isSafeInteger(offset)&&offset>=0&&offset%MAX_FILMS===0&&offset<eligible.length,'AP00_YOUTUBE_OFFSET_INVALID')
   const selected=eligible.slice(offset,offset+MAX_FILMS)
-  return {eligible:eligible.length,offset,scopeSha256:digest({checkpoint,publicIndex}),selected:selected.map(e=>e.tmdbId),
-    known:new Map(selected.map(e=>[e.tmdbId,[...e.videoIds]]))}
+  const known=new Map(selected.map(e=>[e.tmdbId,e.videoIds.filter(id=>owners.get(id)===1)]))
+  const excludedSharedReferences=selected.reduce((n,e)=>n+e.videoIds.length-known.get(e.tmdbId).length,0)
+  ensure([...known.values()].every(ids=>ids.length>0)&&(!mixed||excludedSharedReferences>=selected.length),
+    'AP00_YOUTUBE_EXCLUSIVE_FILTER_INVALID')
+  return {eligible:eligible.length,offset,cohort,scopeSha256:digest({checkpoint,publicIndex}),
+    selected:selected.map(e=>e.tmdbId),known,excludedSharedReferences}
 }
-export async function runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now=new Date().toISOString(),offset=0}={}){
-  const plan=planKnownRecovery({checkpoint,publicIndex,now,offset})
+export async function runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now=new Date().toISOString(),offset=0,cohort='conflict-free',expectedFilms}={}){
+  const plan=planKnownRecovery({checkpoint,publicIndex,now,offset,cohort})
+  if(cohort==='mixed-exclusive')ensure(expectedFilms===plan.eligible&&offset===0,'AP00_YOUTUBE_MIXED_SCOPE_CHANGED')
   const ids=new Set(plan.selected),allowedVideos=new Set([...plan.known.values()].flat())
   const requestedVideos=new Set()
   let tmdbCalls=0,videoCalls=0
@@ -68,7 +81,8 @@ export async function runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeAp
       r.candidateDiscoveryMode!=='new-search'&&r.videoCandidates.every(v=>plan.known.get(r.tmdbId).includes(v.videoId))),
     'AP00_YOUTUBE_REVIEW_RECONCILIATION')
   return {kind:'moviehub-ap00-youtube-known-recovery',version:1,observedAt:now,
-    eligibleFilms:plan.eligible,offset:plan.offset,scopeSha256:plan.scopeSha256,selectedFilms:ids.size,reviewedFilms:rows.length,
+    eligibleFilms:plan.eligible,offset:plan.offset,scopeSha256:plan.scopeSha256,cohort:plan.cohort,
+    excludedSharedReferences:plan.excludedSharedReferences,selectedFilms:ids.size,reviewedFilms:rows.length,
     selectedCandidateIds:allowedVideos.size,requestedCandidateIds:requestedVideos.size,
     tmdbCalls,videosListCalls:videoCalls,searchCalls:0,
     reviewStatuses:Object.fromEntries(statuses.map(s=>[s,rows.filter(r=>r.status===s).length])),
@@ -109,10 +123,11 @@ async function main(){
   const publicIndex=await loadPublicMovieHubIndex()
   const key=getSecret()
   const mode=process.env.AP00_YOUTUBE_SCOPE_MODE||'pilot'
-  ensure(['pilot','scope'].includes(mode),'AP00_YOUTUBE_MODE_INVALID')
+  ensure(['pilot','scope','mixed-pilot'].includes(mode),'AP00_YOUTUBE_MODE_INVALID')
   const expectedFilms=Number(process.env.AP00_YOUTUBE_EXPECTED_FILMS||'0')
   const execute=mode==='scope'?runKnownRecoveryScope:runKnownRecovery
-  const report=await execute({checkpoint,publicIndex,expectedFilms,onSection:r=>console.log(JSON.stringify(r)),
+  const cohort=mode==='mixed-pilot'?'mixed-exclusive':'conflict-free'
+  const report=await execute({checkpoint,publicIndex,expectedFilms,cohort,onSection:r=>console.log(JSON.stringify(r)),
     tmdbGet:async(path,params)=>{
       // Sequential pacing; no retries on quota, HTTP or network failures.
       await new Promise(resolve=>setTimeout(resolve,125))
