@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from 'vitest'
 import {mkdtemp,mkdir,writeFile,rm,readFile,readdir} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
-import {boundedSourceTransport,assertRestoredSourceCircuits,prepareColdEpgWorkspace} from '../scripts/test-isolated-live-epg.mjs'
+import {boundedSourceTransport,assertRestoredSourceCircuits,prepareColdEpgWorkspace,reviewJoynCoverage} from '../scripts/test-isolated-live-epg.mjs'
 
 describe('isolated live EPG safety boundary',()=>{
   it('halts all subsequent calls after a provider rate limit',async()=>{
@@ -85,5 +85,46 @@ describe('isolated live EPG safety boundary',()=>{
     expect(workflow).toContain('ISOLATED_EPG_TEST_MODE')
     expect(workflow).toContain('test-isolated-live-epg.mjs')
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|durable-data-checkpoint\.mjs upload|TMDB_API_READ_TOKEN|YOUTUBE_API_KEY/)
+  })
+})
+
+describe('isolated Joyn station-day coverage gate',()=>{
+  const streams=[{id:'a'},{id:'b'}]
+  const horizon={start:'2026-12-05T00:00:00.000Z',endExclusive:'2026-12-08T00:00:00.000Z'}
+  const dates=['2026-12-05','2026-12-06','2026-12-07']
+  const full=id=>({id,programs:12,days:[...dates]})
+  it('accepts each expected station with every UTC date present',()=>{
+    expect(reviewJoynCoverage(streams,[full('b'),full('a')],horizon)).toEqual({
+      expectedStations:2,stations:2,completeStations:2,minDays:3,maxDays:3,missingStationDays:0,complete:true})
+  })
+  it('rejects partial, absent and empty station coverage without claiming completeness',()=>{
+    expect(reviewJoynCoverage(streams,[full('a'),{id:'b',programs:2,days:dates.slice(0,2)}],horizon))
+      .toMatchObject({complete:false,completeStations:1,missingStationDays:1,minDays:2})
+    expect(reviewJoynCoverage(streams,[full('a')],horizon))
+      .toMatchObject({complete:false,completeStations:1,missingStationDays:3,minDays:0})
+    expect(reviewJoynCoverage(streams,[],horizon))
+      .toMatchObject({complete:false,completeStations:0,missingStationDays:6,minDays:0})
+    expect(reviewJoynCoverage(streams,[full('a'),{...full('b'),programs:0}],horizon).complete).toBe(false)
+  })
+  it('rejects duplicate, unknown and invalid inventory identities',()=>{
+    for(const coverage of [[full('a'),full('a')],[full('a'),full('c')],[{...full('a'),programs:-1}]]){
+      expect(()=>reviewJoynCoverage(streams,coverage,horizon)).toThrow('JOYN_COVERAGE_RECORD_INVALID')
+    }
+    expect(()=>reviewJoynCoverage([streams[0],streams[0]],[],horizon)).toThrow('JOYN_COVERAGE_INVENTORY_INVALID')
+  })
+  it('rejects repeated or out-of-horizon dates and invalid horizon',()=>{
+    for(const days of [[dates[0],dates[0],dates[1]],[...dates.slice(1),'2026-12-08']]){
+      expect(()=>reviewJoynCoverage(streams,[{...full('a'),days}],horizon)).toThrow('JOYN_COVERAGE_DATES_INVALID')
+    }
+    expect(()=>reviewJoynCoverage(streams,[],{...horizon,endExclusive:'2026-12-09T00:00:00Z'})).toThrow('JOYN_COVERAGE_SCOPE_INVALID')
+  })
+  it('checks the exact date set for all supported horizons',()=>{
+    for(const days of [3,7,10,14]){
+      const start=Date.parse(horizon.start)
+      const daySet=Array.from({length:days},(_,i)=>new Date(start+i*86400000).toISOString().slice(0,10))
+      const scope={start:horizon.start,endExclusive:new Date(start+days*86400000).toISOString()}
+      expect(reviewJoynCoverage(streams,streams.map(({id})=>({id,programs:days,days:daySet})),scope))
+        .toMatchObject({complete:true,minDays:days,maxDays:days,missingStationDays:0})
+    }
   })
 })

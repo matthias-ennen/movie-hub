@@ -62,6 +62,34 @@ export async function prepareColdEpgWorkspace(root,now){
   }),{flag:'wx',mode:0o600})
   return {waipuDir,joynDir}
 }
+// Coverage means at least one programme start per UTC date, not gapless airtime.
+export function reviewJoynCoverage(streams,coverage,horizon){
+  const start=Date.parse(horizon?.start),end=Date.parse(horizon?.endExclusive)
+  const days=(end-start)/DAY
+  if(![3,7,10,14].includes(days)||start%DAY!==0||!Array.isArray(streams)||!streams.length||!Array.isArray(coverage))
+    throw Error('JOYN_COVERAGE_SCOPE_INVALID')
+  const ids=new Set(streams.map(x=>x?.id))
+  if(ids.size!==streams.length||[...ids].some(id=>typeof id!=='string'||!id.trim()))
+    throw Error('JOYN_COVERAGE_INVENTORY_INVALID')
+  const expected=new Set(Array.from({length:days},(_,i)=>new Date(start+i*DAY).toISOString().slice(0,10)))
+  const seen=new Set()
+  let completeStations=0,minDays=days,maxDays=0
+  for(const entry of coverage){
+    if(!ids.has(entry?.id)||seen.has(entry.id)||!Number.isSafeInteger(entry.programs)||entry.programs<0||!Array.isArray(entry.days))
+      throw Error('JOYN_COVERAGE_RECORD_INVALID')
+    seen.add(entry.id)
+    const actual=new Set(entry.days)
+    if(actual.size!==entry.days.length||[...actual].some(day=>!expected.has(day)))
+      throw Error('JOYN_COVERAGE_DATES_INVALID')
+    minDays=Math.min(minDays,actual.size)
+    maxDays=Math.max(maxDays,actual.size)
+    if(entry.programs>0&&actual.size===days)completeStations++
+  }
+  if(seen.size!==ids.size)minDays=0
+  return {expectedStations:ids.size,stations:seen.size,completeStations,minDays,maxDays,
+    missingStationDays:ids.size*days-coverage.reduce((sum,x)=>sum+x.days.length,0),
+    complete:completeStations===ids.size}
+}
 export async function runIsolatedLiveEpg(bucket,{request=fetch,clock=Date.now,mode='restore'}={}){
   if(!['restore','cold'].includes(mode))throw Error('EPG_TEST_MODE_INVALID')
   const root=await mkdtemp(join(tmpdir(),'moviehub-live-epg-test-'))
@@ -89,13 +117,11 @@ export async function runIsolatedLiveEpg(bucket,{request=fetch,clock=Date.now,mo
     const joyn=await syncJoynEpg({streams:loaded.data.liveStreams,directory:joynDir,
       now,horizon,isolatedTest:true,maxRequests:90,paceMs:350,
       requestWindow:(from,to)=>requestJoynEpgWindow({fetchImpl:joynTransport.fetch,token:loaded.token,apiKey:loaded.apiKey,from,to})})
-    const coverage=joyn.status.coverage
+    const coverage=reviewJoynCoverage(loaded.data.liveStreams,joyn.status.coverage,horizon)
     result.joyn={status:joyn.status.status,expectedWindows:12,processed:joyn.status.metrics.windowsProcessed,
-      reused:joyn.status.metrics.cacheHits,stations:coverage.length,
-      minDays:Math.min(...coverage.map(x=>x.days.length)),maxDays:Math.max(...coverage.map(x=>x.days.length)),
-      sourceRequests:joynTransport.count()}
+      reused:joyn.status.metrics.cacheHits,...coverage,sourceRequests:joynTransport.count()}
     return {...result,passed:!joynTransport.stopped()&&result.waipu.considered===126&&
-      result.waipu.processed+result.waipu.reused===126&&result.joyn.processed===12&&coverage.length>0&&
+      result.waipu.processed+result.waipu.reused===126&&result.joyn.status==='complete'&&result.joyn.processed===12&&coverage.complete&&
       (mode!=='cold'||(result.waipu.processed===126&&result.waipu.reused===0&&result.joyn.reused===0)),
       observedAt:new Date(clock()).toISOString()}
   }catch{
