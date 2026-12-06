@@ -2,6 +2,10 @@
 
 Stand: 13.10.2026. Historisches Betriebspaket: [#315](https://github.com/matthias-ennen/movie-hub/issues/315), abgeschlossen am 03.10.2026.
 
+## Verbindlicher Betriebsnachtrag 06.12.2026
+
+[Gemeinsame Pipeline und Cloud-Zielarchitektur](PIPELINE_ARCHITECTURE.md) gilt für neue Implementierungen. AP 00 bleibt aktiv: portable Wiederanlaufbasis statt separater Spezial-Orchestratoren, validierte persistente Tasks, Quellengates, echte TTL und rollierende Horizonte. Bestehende GCS-Checkpoint-Infrastruktur wiederverwenden. Vor Cloud-Migration vollständigen integrierten manuellen Referenzlauf inkl. Readback und Zwischenabnahme nachweisen. Keine Wiederaktivierung des GitHub-Zeittriggers, keine Änderung der produktiven Limits oder Berechtigungen. Die folgenden älteren Betriebsnachweise bleiben historische Evidenz.
+
 ## Waipu-Archivsicherung: Ausgabepufferüberlauf (13.10.2026)
 
 Die Läufe [38339776377](https://github.com/matthias-ennen/movie-hub/actions/runs/38339776377)
