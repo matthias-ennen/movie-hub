@@ -75,7 +75,8 @@ describe('AP00 collision distribution and entry provenance',()=>{
   it('counts shared IDs across nonbadged films and labels overlapping entry histories without implying source causation',()=>{
     const f=fixtures()
     f.checkpoint.entries[3].videoIds=['Y0000000002']
-    f.checkpoint.entries[0].provenance.push({kind:'successful-readonly-full-catalog-batch',runId:456})
+    // Fixture entries share the initial array; replace rather than mutate it.
+    f.checkpoint.entries[0].provenance=[...f.checkpoint.entries[0].provenance,{kind:'successful-readonly-full-catalog-batch',runId:456}]
     const result=inventoryYoutubeCollisions(f)
     expect(result).toMatchObject({sharedVideoIds:1,sharedReferences:3,maxOwnersPerVideo:3,
       videoOwnerDistribution:{'1':3,'2':0,'3-5':1,'6-10':0,'11+':0},
