@@ -67,7 +67,7 @@ export function joynV2Streams(streams, items) {
 export async function syncJoynEpg({
   streams, requestWindow, directory, now = Date.now(),
   horizon = joynImportHorizon(now), maxRequests = 500,
-  isolatedTest = false,
+  isolatedTest = false, recoverySection = undefined,
   responseLimit = 1000, minimumWindowMs = 60000,
   paceMs = 250, sleepImpl = sleep, onProgress = null,
 } = {}) {
@@ -83,6 +83,9 @@ export async function syncJoynEpg({
       || !checkpoint.windows || typeof checkpoint.windows !== 'object') throw new Error('Invalid Joyn checkpoint.')
   const stationIds = new Set(streams.map(({ id }) => id))
   const inventory = JSON.stringify([...stationIds].sort())
+  const roots=Array.from({length:days*4},(_,i)=>{const from=start+i*6*HOUR;return from+'_'+(from+6*HOUR)})
+  if(recoverySection!==undefined&&(!recoverySection||isolatedTest!==true||start%DAY!==0||horizon.start!==joynImportHorizon(now,days).start||stationIds.size!==streams.length||!Array.isArray(recoverySection.stationIds)||JSON.stringify([...recoverySection.stationIds].sort())!==inventory||!Array.isArray(recoverySection.keys)||!recoverySection.keys.length||new Set(recoverySection.keys).size!==recoverySection.keys.length||!recoverySection.keys.every(key=>roots.includes(key))))throw Error('JOYN_RECOVERY_SECTION_INVALID')
+  const selectedRoots=recoverySection?recoverySection.keys:roots
   const metrics = { requestsStarted: 0, retries: 0, splitWindows: 0, windowsProcessed: 0, cacheHits: 0 }
   const allItems = []
   const activeKeys = new Set()
@@ -113,15 +116,15 @@ export async function syncJoynEpg({
     return [...await fetchWindow(from, middle), ...await fetchWindow(middle, to)]
   }
   try {
-    for (let from = start; from < end; from += 6 * HOUR) {
-      const to = Math.min(end, from + 6 * HOUR)
-      const key = `${from}_${to}`
+    for (const key of selectedRoots) {
+      const [from,to]=key.split('_').map(Number)
       activeKeys.add(key)
       const file = resolve(directory, 'cache', `${key}.json`)
       const previous = checkpoint.windows[key]
       const maxAge = joynWindowMaxAgeMs(from,now)
       let items
       if (previous?.inventory === inventory && now - Date.parse(previous.fetchedAt) >= 0 && now - Date.parse(previous.fetchedAt) < maxAge) {
+        if(recoverySection)throw Error('JOYN_RECOVERY_SELECTION_CHANGED')
         const saved = await readJson(file, null)
         if (!saved || saved.from !== from || saved.to !== to) throw new Error('Joyn checkpoint is missing its matching raw cache.')
         if (saved.fetchedAt !== previous.fetchedAt || saved.items?.length !== previous.count) throw new Error('Joyn raw cache and checkpoint disagree.')
@@ -137,6 +140,11 @@ export async function syncJoynEpg({
       allItems.push(...items)
       metrics.windowsProcessed += 1
       onProgress?.({ ...metrics, expectedWindows: days * 4 })
+    }
+    if(recoverySection){
+      const status={schemaVersion:1,kind:'joyn-sync-status',status:'section_complete',generatedAt:new Date(now).toISOString(),horizon,metrics}
+      await writeJoynJson(resolve(directory,'status.json'),status)
+      return {status}
     }
     if (!allItems.length) throw new Error('Joyn EPG is empty.')
     metrics.outsideInventory = new Set(allItems.filter((item) => !stationIds.has(item.livestream.id))
@@ -162,6 +170,11 @@ export async function syncJoynEpg({
     await writeJoynJson(resolve(directory, 'status.json'), status)
     return { streams: converted, items: allItems, status }
   } catch (error) {
+    if(recoverySection&&error.code==='JOYN_EPG_REQUEST_BUDGET'){
+      const status={schemaVersion:1,kind:'joyn-sync-status',status:'paused_request_budget',generatedAt:new Date(now).toISOString(),horizon,metrics}
+      await writeJoynJson(resolve(directory,'status.json'),status)
+      return {status}
+    }
     await writeJoynJson(resolve(directory, 'status.json'), {
       schemaVersion: 1, kind: 'joyn-sync-status', status: 'failed', generatedAt: new Date(now).toISOString(),
       horizon, metrics, failure: { code: error.code || 'JOYN_EPG_FAILED', message: error.message },
