@@ -1,0 +1,97 @@
+/** AP00: bounded isolated recovery of existing unshared video candidates.
+ * No search, new candidates, mutation, publication or raw review artifacts.
+ */
+import {readFile} from 'node:fs/promises'
+import {resolve} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {validateCandidateCheckpoint} from './youtube-g2-durable-candidate-checkpoint.mjs'
+import {assertKnownVideoLookup,KNOWN_NO_SEARCH_CHECKPOINT} from './youtube-g2-global-known-no-search-live.mjs'
+import {inventoryYoutubeRecovery} from './youtube-recovery-inventory.mjs'
+import {loadPublicMovieHubIndex,runTmdbFirstLinkPilot} from './youtube-g2-tmdb-first-link-pilot.mjs'
+import {getSecret,youtubeGet} from './youtube-api-smoke.mjs'
+
+const MAX_FILMS=25,MAX_TMDB=51,MAX_VIDEO_BATCHES=5
+const ensure=(ok,code)=>{if(!ok)throw Error(code)}
+const badge=e=>Array.isArray(e.providerIds)&&e.providerIds.includes('youtube')||
+  Array.isArray(e.providerOffers)&&e.providerOffers.some(p=>p?.id==='youtube')
+const statuses=['review-single-video-candidate','review-multiple-video-editions','review-weak-or-unresolved-videos','no-video-candidate','no-current-tmdb-de-youtube-offer']
+export function planKnownRecovery({checkpoint,publicIndex,now}={}){
+  const inventory=inventoryYoutubeRecovery({checkpoint,publicIndex,now})
+  const entries=validateCandidateCheckpoint(checkpoint).entries
+  const owners=new Map()
+  for(const entry of entries)for(const id of entry.videoIds)owners.set(id,(owners.get(id)||0)+1)
+  const badged=new Set(publicIndex.entries.filter(e=>e?.type==='movie'&&badge(e)&&String(e.title??'').trim()).map(e=>e.tmdbId))
+  const eligible=entries.filter(e=>badged.has(e.tmdbId)&&e.videoIds.every(id=>owners.get(id)===1))
+  ensure(eligible.length===inventory.badgedMoviesWithCollisionFreeCandidates&&eligible.length>0,'AP00_YOUTUBE_ELIGIBLE_SCOPE_INVALID')
+  const selected=eligible.slice(0,MAX_FILMS)
+  return {eligible:eligible.length,selected:selected.map(e=>e.tmdbId),
+    known:new Map(selected.map(e=>[e.tmdbId,[...e.videoIds]]))}
+}
+export async function runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now=new Date().toISOString()}={}){
+  const plan=planKnownRecovery({checkpoint,publicIndex,now})
+  const ids=new Set(plan.selected),allowedVideos=new Set([...plan.known.values()].flat())
+  const requestedVideos=new Set()
+  let tmdbCalls=0,videoCalls=0
+  ensure(typeof tmdbGet==='function'&&typeof youtubeApi==='function','AP00_YOUTUBE_CALLBACKS_REQUIRED')
+  const result=await runTmdbFirstLinkPilot({publicIndex,limit:plan.selected.length,
+    seedRefs:plan.selected.map(tmdbId=>({mediaType:'movie',tmdbId})),
+    knownVideoCandidatesByTmdbId:plan.known,knownDeviceCandidates:[],now:()=>now,
+    tmdbGet:async(path,params)=>{
+      const match=/^\/movie\/([1-9]\d*)(?:\/watch\/providers)?$/.exec(path)
+      ensure(path==='/watch/providers/movie'||match&&ids.has(Number(match[1])),'AP00_YOUTUBE_TMDB_SCOPE_REJECTED')
+      ensure(++tmdbCalls<=MAX_TMDB,'AP00_YOUTUBE_TMDB_BUDGET')
+      return tmdbGet(path,params)
+    },
+    youtubeApi:async(endpoint,params)=>{
+      ensure(endpoint==='videos','AP00_YOUTUBE_SEARCH_FORBIDDEN')
+      assertKnownVideoLookup(params,allowedVideos)
+      ensure(++videoCalls<=MAX_VIDEO_BATCHES,'AP00_YOUTUBE_VIDEO_BUDGET')
+      const batch=params.id.split(',')
+      ensure(batch.every(id=>!requestedVideos.has(id)),'AP00_YOUTUBE_DUPLICATE_REQUEST')
+      batch.forEach(id=>requestedVideos.add(id))
+      const response=await youtubeApi(endpoint,params)
+      ensure(Array.isArray(response?.items)&&response.items.every(x=>batch.includes(x?.id))&&
+        new Set(response.items.map(x=>x.id)).size===response.items.length,'AP00_YOUTUBE_VIDEO_RESPONSE_SCOPE')
+      return response
+    }})
+  const {summary,rows}=result
+  ensure(summary.processedMovies===ids.size&&rows.length===ids.size&&new Set(rows.map(r=>r.tmdbId)).size===ids.size&&
+    summary.calls.youtubeSearches===0&&summary.calls.youtubeVideoLookups===videoCalls&&summary.calls.tmdbGetRequests===tmdbCalls&&
+    summary.verifiedDirectLinks===0&&summary.publicationPermitted===false&&
+    ['catalogWrites','firestoreWrites','providerWrites','badgeWrites'].every(k=>summary[k]===0)&&
+    rows.every(r=>ids.has(r.tmdbId)&&statuses.includes(r.status)&&r.publicationPermitted===false&&
+      r.directPlaybackRoute===null&&r.reviewedVideoId===null&&r.priorDeviceCandidate===null&&
+      r.candidateDiscoveryMode!=='new-search'&&r.videoCandidates.every(v=>plan.known.get(r.tmdbId).includes(v.videoId))),
+    'AP00_YOUTUBE_REVIEW_RECONCILIATION')
+  return {kind:'moviehub-ap00-youtube-known-recovery',version:1,observedAt:now,
+    eligibleFilms:plan.eligible,selectedFilms:ids.size,reviewedFilms:rows.length,
+    selectedCandidateIds:allowedVideos.size,requestedCandidateIds:requestedVideos.size,
+    tmdbCalls,videosListCalls:videoCalls,searchCalls:0,
+    reviewStatuses:Object.fromEntries(statuses.map(s=>[s,rows.filter(r=>r.status===s).length])),
+    independentlyVerifiedDeOffers:0,directLinksVerified:0,checkpointWrites:0,publicationAuthorized:false,passed:true}
+}
+async function main(){
+  ensure(process.env.GITHUB_REF==='refs/heads/main'&&process.env.AP00_YOUTUBE_RECOVERY==='true','AP00_YOUTUBE_NOT_AUTHORIZED')
+  const token=process.env.TMDB_API_READ_TOKEN
+  ensure(typeof token==='string'&&token.length>=15,'AP00_YOUTUBE_TMDB_TOKEN_REQUIRED')
+  const checkpoint=JSON.parse(await readFile(KNOWN_NO_SEARCH_CHECKPOINT,'utf8'))
+  const publicIndex=await loadPublicMovieHubIndex()
+  const key=getSecret()
+  const report=await runKnownRecovery({checkpoint,publicIndex,
+    tmdbGet:async(path,params)=>{
+      const url=new URL('https://api.themoviedb.org/3'+path)
+      for(const [k,v] of Object.entries(params??{}))url.searchParams.set(k,String(v))
+      const r=await fetch(url,{headers:{accept:'application/json',authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(20000)})
+      ensure(r.ok,'AP00_YOUTUBE_TMDB_HTTP_'+r.status)
+      return r.json()
+    },
+    youtubeApi:(endpoint,params)=>youtubeGet(endpoint,params,key,(url,opts)=>fetch(url,{...opts,redirect:'error'}))})
+  console.log(JSON.stringify(report))
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
+  main().catch(error=>{
+    const code=String(error?.message||'')
+    console.error(/^(AP00_YOUTUBE_|G2_|TMDB_FIRST_|PUBLISHED_INDEX_)[A-Z0-9_]+$/.test(code)?code:'AP00_YOUTUBE_RECOVERY_FAILED_CLOSED')
+    process.exitCode=1
+  })
+}

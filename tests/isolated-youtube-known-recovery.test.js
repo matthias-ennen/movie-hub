@@ -1,0 +1,70 @@
+import {describe,it,expect,vi} from 'vitest'
+import {readFile} from 'node:fs/promises'
+import {planKnownRecovery,runKnownRecovery} from '../scripts/run-isolated-youtube-known-recovery.mjs'
+
+const now='2026-12-06T08:00:00Z'
+function fixtures(){
+  const entries=Array.from({length:110},(_,i)=>({type:'movie',tmdbId:i+1,title:'Film '+(i+1),year:2010,providerIds:i<30?['youtube']:[]}))
+  const publicIndex={kind:'search-index',version:1,source:'tmdb',country:'DE',generatedAt:'2026-12-06T07:00:00Z',count:entries.length,entries}
+  const provenance=[{kind:'published-editorial-playlist-hint',runId:123}]
+  const video=id=>'Y'+String(id).padStart(10,'0')
+  const checkpoint={kind:'moviehub-youtube-g2-known-video-candidates',schemaVersion:1,
+    createdAt:'2026-12-01T10:00:00Z',updatedAt:'2026-12-06T07:00:00Z',
+    evidenceStatus:'candidate-only-not-independent-DE-offer',verifiedDEOffers:0,approvedDirectRoutes:0,productionWrites:0,
+    entries:[...Array.from({length:30},(_,i)=>({tmdbId:i+1,videoIds:[video(i+1)],provenance})),
+      {tmdbId:31,videoIds:[video(1)],provenance}]}
+  const tmdbGet=vi.fn(async path=>{
+    if(path==='/watch/providers/movie')return {results:[{provider_name:'YouTube',provider_id:192}]}
+    const id=Number(path.split('/')[2])
+    if(path.endsWith('/watch/providers'))return {results:{DE:id===2?{}:{buy:[{provider_id:192}]}}}
+    return {id,title:'Film '+id,original_title:'Film '+id,release_date:'2010-01-01',runtime:100,alternative_titles:{titles:[]},credits:{crew:[]}}
+  })
+  const youtubeApi=vi.fn(async(endpoint,params)=>({items:params.id.split(',').map(id=>({
+    id,snippet:{title:'Film '+Number(id.slice(1))+' 2010 Ganzer Film',channelTitle:'Sample',channelId:'UCaaaaaaaaaaaaaaaaaaaaaa',
+      categoryId:'30',publishedAt:'2020-01-01T00:00:00Z'},
+    contentDetails:{duration:'PT1H40M',regionRestriction:{allowed:['DE']}},status:{privacyStatus:'public'},
+  }))}))
+  return {checkpoint,publicIndex,now,tmdbGet,youtubeApi}
+}
+describe('AP00 isolated known-video recovery',()=>{
+  it('uses the entire checkpoint for collision exclusion and limits the deterministic cohort',()=>{
+    const f=fixtures(),plan=planKnownRecovery(f)
+    expect(plan.eligible).toBe(29)
+    expect(plan.selected).toEqual(Array.from({length:25},(_,i)=>i+2))
+    expect(plan.known.has(1)).toBe(false)
+    expect(plan.known.has(31)).toBe(false)
+  })
+  it('runs existing matcher with bounded read-only callbacks, aggregate output and no new search',async()=>{
+    const f=fixtures(),before=JSON.stringify(f.checkpoint)
+    const result=await runKnownRecovery(f)
+    expect(result).toMatchObject({passed:true,eligibleFilms:29,selectedFilms:25,reviewedFilms:25,
+      selectedCandidateIds:25,requestedCandidateIds:24,tmdbCalls:50,videosListCalls:1,searchCalls:0,
+      independentlyVerifiedDeOffers:0,directLinksVerified:0,checkpointWrites:0,publicationAuthorized:false})
+    expect(Object.values(result.reviewStatuses).reduce((a,b)=>a+b,0)).toBe(25)
+    expect(f.youtubeApi.mock.calls.every(([endpoint])=>endpoint==='videos')).toBe(true)
+    expect(JSON.stringify(result)).not.toContain('Y0000000003')
+    expect(JSON.stringify(f.checkpoint)).toBe(before)
+  })
+  it('fails closed on unexpected video identities and API errors without retry',async()=>{
+    const f=fixtures()
+    f.youtubeApi.mockResolvedValueOnce({items:[{id:'X0000000001'}]})
+    await expect(runKnownRecovery(f)).rejects.toThrow('AP00_YOUTUBE_VIDEO_RESPONSE_SCOPE')
+    expect(f.youtubeApi).toHaveBeenCalledTimes(1)
+    const g=fixtures()
+    g.youtubeApi.mockRejectedValueOnce(Error('quota stopped'))
+    await expect(runKnownRecovery(g)).rejects.toThrow('quota stopped')
+    expect(g.youtubeApi).toHaveBeenCalledTimes(1)
+  })
+  it('rejects invalid checkpoint before external API callbacks',async()=>{
+    const f=fixtures()
+    await expect(runKnownRecovery({...f,checkpoint:null})).rejects.toThrow()
+    expect(f.tmdbGet).not.toHaveBeenCalled()
+    expect(f.youtubeApi).not.toHaveBeenCalled()
+  })
+  it('uses a gated, job-scoped queue with no raw uploads, search or writes',async()=>{
+    const s=await readFile('.github/workflows/isolated-youtube-known-recovery.yml','utf8')
+    expect(s).toContain('[isolated-youtube-known-recovery-once]')
+    expect(s).toContain('    concurrency:\n      group: firebase-production')
+    expect(s).not.toMatch(/^concurrency:|schedule:|upload-artifact|firebase deploy|checkpoint\.mjs (merge|bootstrap)/m)
+  })
+})
