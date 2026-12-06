@@ -99,3 +99,12 @@ describe('AP00 complete conflict-free recovery scope',()=>{
     expect(f.youtubeApi).toHaveBeenCalledTimes(2)
   })
 })
+
+it('dispatches scope mode only in CLI, never recursively inside section processing',async()=>{
+  const source=await readFile('scripts/run-isolated-youtube-known-recovery.mjs','utf8')
+  const [runner,cli]=source.split('async function main(){')
+  expect(runner).not.toContain('process.env.AP00_YOUTUBE_SCOPE_MODE')
+  expect(runner).toContain('await runKnownRecovery({checkpoint,publicIndex,tmdbGet,youtubeApi,now,offset})')
+  expect(cli).toContain("mode==='scope'?runKnownRecoveryScope:runKnownRecovery")
+  expect(cli).toContain('const report=await execute(')
+})
