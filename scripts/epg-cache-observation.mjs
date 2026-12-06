@@ -3,7 +3,7 @@
  * Only checkpoint-referenced payloads are observed; orphan files are not credited.
  */
 import {lstat,readFile} from 'node:fs/promises'
-import {resolve,dirname} from 'node:path'
+import {resolve,dirname,relative,isAbsolute,sep} from 'node:path'
 import {createHash} from 'node:crypto'
 import {recordPath,normalizeGrid,WAIPU_CACHE_SCHEMA_VERSION,WAIPU_SLOT_DURATION_MS} from './waipu-public-data.mjs'
 import {shouldProcessSlot} from './waipu-sync-coordinator.mjs'
@@ -22,7 +22,8 @@ const canonicalIds=ids=>Array.isArray(ids)&&ids.length>0&&ids.every(id=>typeof i
 // have concurrent writers; archive extraction validation remains a separate gate.
 async function safeJson(directory,path){
   const root=resolve(directory),file=resolve(path)
-  ensure(file.startsWith(root+'/')||file.startsWith(root+'\\'),'EPG_CACHE_PATH_INVALID')
+  const rel=relative(root,file)
+  ensure(rel&&rel!=='..'&&!rel.startsWith('..'+sep)&&!isAbsolute(rel),'EPG_CACHE_PATH_INVALID')
   try{
     let parent=dirname(file)
     for(;;){
