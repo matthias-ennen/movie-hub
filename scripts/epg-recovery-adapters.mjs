@@ -70,11 +70,12 @@ export async function executeOriginalEpgSection({directory,scope,selected,reques
     return {status,sourceRequests:transport.count(),stopReason:transport.stopped()}
   }catch(error){
     await guard.finish('failed',error)
-    throw error
+    return {status:'failed',sourceRequests:transport.count(),stopReason:transport.stopped()}
   }
 }
 export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,...options}={}){
-  ensure(typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>0,'EPG_TRANSPORT_OPTIONS_INVALID')
+  const source=options.group==='epg-waipu-recovery'?'waipu':options.group==='epg-joyn-recovery'?'joyn':null
+  ensure(source&&typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>=(source==='joyn'?40:1)&&requestLimit<=caps[source],'EPG_TRANSPORT_OPTIONS_INVALID')
   let transportReceipt=null
   const result=await runAdmittedEpgRecoverySection({...options,execute:async input=>{
     transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,clock:options.clock})
