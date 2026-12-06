@@ -1,6 +1,10 @@
 # Movie Hub – Architektur
 
-Stand: 31. Oktober 2026
+Stand: 31. Oktober 2026; verbindlicher Infrastruktur-Nachtrag 06. Dezember 2026.
+
+## Aktuelles Zielbild der Datenpipeline
+
+Siehe [gemeinsame Datenpipeline und Cloud-Zielarchitektur](PIPELINE_ARCHITECTURE.md). Gemeinsamer plattformneutraler Runner, unabhängige Adapter, kanonischer Datenkern, persistenter Wiederanlauf, getrennte Validierung/Publikation und Readback. GitHub CI/CD und Test, Cloud Run Jobs produktiv nach AP 01. Bestehende App, Auth, persönliche Daten und fachliche Datenverträge bleiben. Ältere Angaben zur GitHub-Ausführung beschreiben den bisherigen Betrieb, nicht das Cloud-Zielbild.
 
 ## Ziel
 

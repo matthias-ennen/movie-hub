@@ -4,6 +4,7 @@
  */
 import {createHash} from 'node:crypto'
 import {parseEpgDays} from './epg-horizon-config.mjs'
+import {reconcileTaskInventory} from './pipeline-task-plan.mjs'
 
 const DAY=86400000,HOUR=3600000
 const sha=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -64,9 +65,11 @@ export function reviewEpgRecoveryReceipts(scope,receipts,now){
     ensure(checked>=Date.parse(scope.createdAt)&&checked<=now,'EPG_RECOVERY_RECEIPT_TIME_INVALID')
     seen.set(entry.key,entry)
   }
-  return {scopeSha256:scope.scopeSha256,expected:expected.length,available:seen.size,
-    pending:expected.length-seen.size,acquisitionComplete:seen.size===expected.length,
-    missing:expected.filter(key=>!seen.has(key))}
+  // Here "satisfied" means acquired in the fixed test scope, not live TTL freshness.
+  const inventory=reconcileTaskInventory(expected,[...seen.keys()].map(key=>({key,state:'satisfied'})))
+  return {scopeSha256:scope.scopeSha256,expected:inventory.expected,available:inventory.satisfied.length,
+    pending:inventory.missing.length,acquisitionComplete:inventory.missing.length===0,
+    missing:inventory.missing}
 }
 
 export function compareEpgRecoveryProgress(scope,before,after,now){

@@ -1,6 +1,9 @@
 # Movie Hub – Projektdokumentation
 
-- **[AKTUELL: Adapter Waipu/Joyn/YouTube & Nachtlauf-Übergabe (28.10.2026)](ADAPTER_NIGHTLY_HANDOFF_2026-10-28.md)**
+- **[AKTUELL: Gemeinsame Datenpipeline und Cloud-Zielarchitektur (06.12.2026)](PIPELINE_ARCHITECTURE.md)**
+- [Aktiver EPG-Wiederanlauf AP 00](_work/AP00_EPG_FULL_RECOVERY.md)
+- [YouTube-Wiederanlaufnachweis AP 00](_work/AP00_YOUTUBE_MIXED_RECOVERY.md)
+- **[Historisch: Adapter Waipu/Joyn/YouTube & Nachtlauf-Übergabe (28.10.2026)](ADAPTER_NIGHTLY_HANDOFF_2026-10-28.md)**
 - [Aktuelle Übergabe: E-Mail-Paket #384, Tagesabschluss 14.10.2026](_work/EMAIL_384.md)
 - [E-Mail-Vertrag und Betrieb](EMAIL_NOTIFICATIONS.md)
 - [Bestandsaufnahme ab APK 0.1.473](APP_REVIEW_0.1.473.md)
