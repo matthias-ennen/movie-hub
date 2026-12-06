@@ -356,6 +356,8 @@ function sanitizedFailure(error) {
 export async function runWaipuSync(options = {}) {
   const now = options.now || Date.now
   const runStartedAt = now()
+  const section=options.recoverySection
+  if(section!==undefined&&(!section||options.resetCircuit===true||!Array.isArray(section.keys)||!section.keys.length||new Set(section.keys).size!==section.keys.length||!Array.isArray(section.stationIds)||new Set(section.stationIds).size!==section.stationIds.length||section.stationIds.length!==(options.stage??7)||section.start!==new Date(runStartedAt).toISOString().slice(0,10)+'T00:00:00.000Z'))throw Error('WAIPU_RECOVERY_SECTION_INVALID')
   const generatedAt = new Date(runStartedAt).toISOString()
   const stage = options.stage ?? 7
   const requestBudget = integerOption(options.requestBudget, DEFAULT_REQUEST_BUDGET, { min: 1, max: 10_000 })
@@ -442,7 +444,8 @@ export async function runWaipuSync(options = {}) {
       status = baseStatus({ generatedAt, stage, selectedStations, slots, requestBudget, paceMs, jitterMs })
       Object.assign(status.metrics, metrics)
 
-      const tasks = []
+      if(section&&!section.stationIds.every(id=>selectedStations.some(station=>station.id===id)))throw Error('WAIPU_RECOVERY_INVENTORY_CHANGED')
+      let tasks = []
       for (const slot of slots) {
         for (const station of selectedStations) {
           const key = taskKey(station.id, slot)
@@ -468,6 +471,11 @@ export async function runWaipuSync(options = {}) {
       // slots; all scheduled refreshes remain required for a complete status.
       // The original request gate and circuit are unchanged.
       if (options.recoveryFirst === true) tasks.sort((a,b) => Number(b.missing) - Number(a.missing))
+      if(section){
+        const byKey=new Map(tasks.map(task=>[task.key,task]))
+        if(!section.keys.every(key=>byKey.has(key)))throw Error('WAIPU_RECOVERY_SELECTION_CHANGED')
+        tasks=section.keys.map(key=>byKey.get(key))
+      }
       metrics.slotsPlanned = tasks.length
 
       for (let taskIndex = 0; taskIndex < tasks.length; taskIndex += 1) {
@@ -504,6 +512,7 @@ export async function runWaipuSync(options = {}) {
         }
       }
 
+      if(status.status==='running'&&section)status.status='section_complete'
       if (status.status === 'running') {
         status.status = 'complete'
         const key = stageKey(stage)
@@ -522,7 +531,7 @@ export async function runWaipuSync(options = {}) {
           recordedDates: [...state.stableRunDatesByStage[key]],
         }
       }
-      pruneCheckpoints(state, slots[0].getTime())
+      if(!section)pruneCheckpoints(state, slots[0].getTime())
       state.updatedAt = new Date(now()).toISOString()
       status.metrics = { ...status.metrics, ...metrics }
       const stableRuns = Number(state.stableRunsByStage[stageKey(stage)] || 0)
