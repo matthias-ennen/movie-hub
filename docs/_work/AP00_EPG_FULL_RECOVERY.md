@@ -1,5 +1,9 @@
 # AP00 #922 – full EPG recovery evidence plan (2026-12-06)
 
+## Approved architecture adjustment (2026-12-06)
+
+See [shared pipeline architecture](../PIPELINE_ARCHITECTURE.md). Do not build an independent EPG orchestration subsystem. Reuse shared checkpoint infrastructure and source-specific acquisition logic. Fixed-scope test receipts remain useful; production recovery must preserve valid overlapping tasks across real UTC day transitions with source-specific freshness. First implement shared task planning/reconciliation offline, then validate actual cache bytes, durable handoff and bounded adapter execution. Existing request/circuit/stage/publication gates remain unchanged. No new live test merely to re-prove completed evidence.
+
 ## Verified baseline, not full production coverage
 
 - Restore pilot [47425690932](https://github.com/matthias-ennen/movie-hub/actions/runs/47425690932): Waipu 126/126 slots (84 processed, 42 reused; 51 HTTP), Joyn 12/12 windows (123 stations with 3 dates each; 103 HTTP).
