@@ -896,3 +896,48 @@ describe('isolated EPG zero-source cold seed',()=>{
     expect(await downloadCheckpoint({root:f.root,group:'epg-waipu-recovery',bucket:f.bucket,apply:false})).toBeNull()
   })
 })
+
+
+import {runWaipuRecoveryPilot,verifyWaipuApproval} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
+import {WAIPU_MOVIE_HUB_STATIONS} from '../scripts/waipu-station-order.mjs'
+describe('first live Waipu pilot admission (offline transport)',()=>{
+  const workflow="      - name: Refresh curated 228-station Waipu grid\n        env:\n          WAIPU_SYNC_APPROVED_STAGE: '228'\n        run: npm run waipu:sync -- --live --stage=228\n"
+  async function seed(){
+    const root=await workspace(),bucket=fakeBucket()
+    await put(root,'artifacts/waipu-sync/checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,circuit:epgCircuit,slots:{}})
+    const production=await uploadCheckpoint({root,group:'waipu',bucket,expectedGeneration:'0'})
+    const saved=await runIsolatedEpgSeed({bucket,source:'waipu'})
+    // Run in a deterministic UTC time after the seed, away from midnight.
+    const now=Math.ceil(Date.now()/86400000)*86400000+12*3600000
+    return {root,bucket,production,saved,now}
+  }
+  it('recognizes only the current explicit production stage evidence',()=>{
+    expect(verifyWaipuApproval(workflow)).toBe(228)
+    for(const text of ['',workflow.replace("APPROVED_STAGE: '228'","APPROVED_STAGE: '100'"),workflow+workflow])
+      expect(()=>verifyWaipuApproval(text)).toThrow('EPG_PILOT_STAGE_UNVERIFIED')
+  })
+  it('uses the original 228-stage admission and commits only 20 planned tasks',async()=>{
+    const f=await seed(),calls=[]
+    const result=await runWaipuRecoveryPilot({bucket:f.bucket,expectedSha256:f.saved.sha256,workflow,clock:()=>f.now,sleep:async()=>{},
+      request:async(input,init)=>{
+        const u=new URL(input);calls.push(u.pathname)
+        const value=u.pathname==='/station-config'?WAIPU_MOVIE_HUB_STATIONS.map(x=>({id:x.id,displayName:x.websiteName||x.id})):
+          u.pathname==='/api/grid/info'?{slots:['00','04','08','12','16','20'],slotDurationHours:4,timezone:'UTC'}:[]
+        return new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}})
+      }})
+    expect(result).toMatchObject({passed:true,executionSettled:true,progress:{added:20,lost:0,pending:19132},transport:{sourceRequests:22},productionDataWrites:0,publicationAuthorized:false})
+    expect(calls).toHaveLength(22)
+    expect((await downloadCheckpoint({root:f.root,group:'waipu',bucket:f.bucket,apply:false})).sha256).toBe(f.production.sha256)
+  })
+  it('refuses changed production reference or a late UTC start before any HTTP',async()=>{
+    const f=await seed()
+    let calls=0
+    const options={bucket:f.bucket,expectedSha256:f.saved.sha256,workflow,clock:()=>f.now,request:async()=>{calls++;throw Error('must not fetch')}}
+    await expect(runWaipuRecoveryPilot({...options,clock:()=>Math.floor(f.now/86400000)*86400000+23*3600000+45*60000})).rejects.toThrow('EPG_PILOT_UTC_BOUNDARY')
+    const p=await downloadCheckpoint({root:f.root,group:'waipu',bucket:f.bucket,apply:false})
+    await put(f.root,'artifacts/waipu-sync/checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null},slots:{}})
+    await uploadCheckpoint({root:f.root,group:'waipu',bucket:f.bucket,expectedGeneration:p.pointerGeneration})
+    await expect(runWaipuRecoveryPilot(options)).rejects.toThrow('snapshot changed')
+    expect(calls).toBe(0)
+  })
+})
