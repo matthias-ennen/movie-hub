@@ -4,21 +4,33 @@ on:
     inputs:
       mode:
         type: choice
-        options: [pilot, scope, mixed-pilot]
+        options: [pilot, scope, mixed-pilot, mixed-window]
         default: pilot
       expected_films:
-        description: Exact eligible film count for scope or mixed-pilot mode
+        description: Exact eligible film count for selected scope
         type: string
         default: '262'
+      start_offset:
+        description: Mixed window starting film offset (multiple of 25)
+        type: string
+        default: '25'
+      sections:
+        description: Mixed window maximum 25-film sections (1-12)
+        type: string
+        default: '12'
+      expected_sha256:
+        description: Exact verified input fingerprint (required for mixed-window)
+        type: string
   push:
     branches: [main]
     paths:
       - .github/workflows/isolated-youtube-known-recovery.yml
+      - docs/_work/AP00_YOUTUBE_MIXED_RECOVERY.md
 permissions:
   contents: read
 jobs:
   recovery:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]') || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]') || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]')))) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (contains(github.event.head_commit.message, '[isolated-youtube-known-recovery-once]') || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]') || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]') || contains(github.event.head_commit.message, '[isolated-youtube-mixed-window-once:')))) }}
     concurrency:
       group: firebase-production
       cancel-in-progress: false
@@ -49,8 +61,12 @@ jobs:
         run: node scripts/youtube-g2-durable-candidate-checkpoint.mjs read
       - name: Recheck bounded film groups using globally exclusive stored IDs only
         env:
-          AP00_YOUTUBE_SCOPE_MODE: ${{ (inputs.mode == 'mixed-pilot' || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]')) && 'mixed-pilot' || (inputs.mode == 'scope' || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')) && 'scope' || 'pilot' }}
-          AP00_YOUTUBE_EXPECTED_FILMS: ${{ inputs.expected_films || (contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]') && '1364' || '262') }}
+          AP00_YOUTUBE_SCOPE_MODE: ${{ (inputs.mode == 'mixed-window' || contains(github.event.head_commit.message, '[isolated-youtube-mixed-window-once:')) && 'mixed-window' || (inputs.mode == 'mixed-pilot' || contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]')) && 'mixed-pilot' || (inputs.mode == 'scope' || contains(github.event.head_commit.message, '[isolated-youtube-known-scope-once]')) && 'scope' || 'pilot' }}
+          AP00_YOUTUBE_EXPECTED_FILMS: ${{ inputs.expected_films || ((contains(github.event.head_commit.message, '[isolated-youtube-mixed-pilot-once]') || contains(github.event.head_commit.message, '[isolated-youtube-mixed-window-once:')) && '1364' || '262') }}
+          AP00_YOUTUBE_START_OFFSET: ${{ inputs.start_offset }}
+          AP00_YOUTUBE_SECTIONS: ${{ inputs.sections }}
+          AP00_YOUTUBE_EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          AP00_YOUTUBE_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           TMDB_API_READ_TOKEN: ${{ secrets.TMDB_API_READ_TOKEN }}
         run: node scripts/run-isolated-youtube-known-recovery.mjs
       - name: Remove private candidate data
