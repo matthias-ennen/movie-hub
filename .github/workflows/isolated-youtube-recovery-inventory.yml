@@ -37,7 +37,7 @@ jobs:
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
       - name: Restore existing protected candidate checkpoint (read only)
         run: node scripts/youtube-g2-durable-candidate-checkpoint.mjs read
-      - name: Report aggregate inventory only without TMDB or YouTube API calls
+      - name: Report aggregate inventory and collision distribution without TMDB or YouTube API calls
         run: node scripts/youtube-recovery-inventory.mjs
       - name: Remove private candidate data
         if: always()

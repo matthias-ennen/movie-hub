@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest'
 import {readFile} from 'node:fs/promises'
-import {inventoryYoutubeRecovery} from '../scripts/youtube-recovery-inventory.mjs'
+import {inventoryYoutubeRecovery,inventoryYoutubeCollisions} from '../scripts/youtube-recovery-inventory.mjs'
 
 const now='2026-12-05T19:00:00Z'
 function fixtures(){
@@ -52,5 +52,37 @@ describe('AP00 zero-search YouTube recovery inventory',()=>{
     expect(source).toContain('youtube-g2-durable-candidate-checkpoint.mjs read')
     expect(source).toContain('youtube-recovery-inventory.mjs')
     expect(source).not.toMatch(/schedule:|upload-artifact|firebase deploy|checkpoint\.mjs (merge|bootstrap)|TMDB_API_READ_TOKEN|YOUTUBE_API_KEY/)
+  })
+})
+
+describe('AP00 collision distribution and entry provenance',()=>{
+  it('distinguishes mixed from shared-only candidates without exposing IDs or mutating the checkpoint',()=>{
+    const f=fixtures(),before=JSON.stringify(f.checkpoint)
+    const result=inventoryYoutubeCollisions(f)
+    expect(result).toMatchObject({
+      passed:true,checkpointMovies:5,badgedMoviesWithCandidates:3,distinctCandidateVideoIds:5,
+      sharedVideoIds:1,sharedReferences:2,uniqueVideoIds:4,maxOwnersPerVideo:2,
+      videoOwnerDistribution:{'1':4,'2':1,'3-5':0,'6-10':0,'11+':0},
+      allFilmClasses:{conflictFree:3,mixed:1,sharedOnly:1},
+      badgedFilmClasses:{conflictFree:1,mixed:1,sharedOnly:1},
+      provenanceScope:'film-entry-only-not-video-origin',provenanceCountsOverlap:true,
+      entryProvenanceClasses:{'published-editorial-playlist-hint':{films:5,conflictFree:3,mixed:1,sharedOnly:1}},
+      youtubeApiCalls:0,tmdbApiCalls:0,searchCalls:0,checkpointWrites:0,publicationAuthorized:false,
+    })
+    expect(JSON.stringify(result)).not.toContain('Y0000000002')
+    expect(JSON.stringify(f.checkpoint)).toBe(before)
+  })
+  it('counts shared IDs across nonbadged films and labels overlapping entry histories without implying source causation',()=>{
+    const f=fixtures()
+    f.checkpoint.entries[3].videoIds=['Y0000000002']
+    // Fixture entries share the initial array; replace rather than mutate it.
+    f.checkpoint.entries[0].provenance=[...f.checkpoint.entries[0].provenance,{kind:'successful-readonly-full-catalog-batch',runId:456}]
+    const result=inventoryYoutubeCollisions(f)
+    expect(result).toMatchObject({sharedVideoIds:1,sharedReferences:3,maxOwnersPerVideo:3,
+      videoOwnerDistribution:{'1':3,'2':0,'3-5':1,'6-10':0,'11+':0},
+      allFilmClasses:{conflictFree:2,mixed:1,sharedOnly:2},
+      badgedFilmClasses:{conflictFree:1,mixed:1,sharedOnly:1},
+      entryProvenanceClasses:{'successful-readonly-full-catalog-batch':{films:1,conflictFree:0,mixed:1,sharedOnly:0},
+        'published-editorial-playlist-hint':{films:5,conflictFree:2,mixed:1,sharedOnly:2}}})
   })
 })
