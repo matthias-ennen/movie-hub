@@ -444,3 +444,93 @@ describe('AP00 explicit bounded season continuation',()=>{
     expect(workflow).not.toMatch(/schedule:|upload-artifact|firebase-tools|firebase deploy|restore tmdb/)
   })
 })
+
+
+// Shared archive transport for source-specific isolated EPG bundles.
+import {stageEpgRecovery,validateEpgRecoveryDirectory,epgRecoveryPath} from '../scripts/epg-recovery-bundle.mjs'
+import {createEpgRecoveryScope,expectedEpgRecoveryTasks} from '../scripts/epg-recovery-scope.mjs'
+import {WaipuEpgCache,recordPath} from '../scripts/waipu-public-data.mjs'
+const epgNow=Date.parse('2026-12-06T12:00:00.000Z')
+const epgAt=new Date(epgNow).toISOString()
+const epgCircuit={automaticRunsDisabled:false,blockedUntil:null}
+async function epgFixture(source){
+  const root=await workspace(),sourceDirectory=join(root,'input'),group='epg-'+source+'-recovery'
+  const scope=createEpgRecoveryScope({source,days:3,createdAt:epgAt,stationIds:source==='waipu'?['a','b','c','d','e','f','g']:['a','b'],stage:source==='waipu'?7:null})
+  const [key]=expectedEpgRecoveryTasks(scope,epgNow)
+  let file
+  if(source==='waipu'){
+    const [stationId,slotStart]=key.split('|')
+    const cache=new WaipuEpgCache({root:join(sourceDirectory,'cache'),now:()=>epgNow})
+    await cache.write('grid',key,{value:[]},{immutable:true})
+    file=recordPath(join(sourceDirectory,'cache'),'grid',key)
+    await put(sourceDirectory,'checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,circuit:epgCircuit,slots:{
+      [key]:{stationId,slotStart,lastCheckedAt:epgAt,immutable:true,programCount:0}
+    }})
+  }else{
+    const [from,to]=key.split('_').map(Number)
+    file=join(sourceDirectory,'cache',key+'.json')
+    await put(sourceDirectory,'cache/'+key+'.json',{from,to,fetchedAt:epgAt,items:[]})
+    await put(sourceDirectory,'checkpoint.json',{kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{
+      [key]:{fetchedAt:epgAt,count:0,inventory:'["a","b"]'}
+    }})
+    await put(sourceDirectory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:epgCircuit})
+  }
+  return {root,sourceDirectory,group,scope,file,stage:()=>stageEpgRecovery({sourceDirectory,checkpointRoot:root,group,scope,now:epgNow})}
+}
+describe('isolated EPG durable archive',()=>{
+  it.each(['waipu','joyn'])('stages, uploads, restores and reads back %s without replacing production',async source=>{
+    const f=await epgFixture(source),bucket=fakeBucket()
+    await put(f.sourceDirectory,'unrelated.json',{ignored:true})
+    const receipt=await f.stage()
+    expect(receipt.counts).toMatchObject({satisfied:1,invalid:0,missingReferenced:0})
+    expect(receipt.publicationAuthorized).toBe(false)
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const restored=await workspace()
+    const production='artifacts/'+source+'-sync/checkpoint.json'
+    await put(restored,production,{keep:true})
+    const pointer=await downloadCheckpoint({root:restored,group:f.group,bucket,requirePresent:true,expectedSha256:saved.sha256})
+    expect(pointer.pointerGeneration).toMatch(/^[1-9][0-9]*$/)
+    expect(await validateEpgRecoveryDirectory(join(restored,epgRecoveryPath(f.group)),f.group)).toEqual(receipt)
+    expect(JSON.parse(await readFile(join(restored,production)))).toEqual({keep:true})
+    await expect(downloadCheckpoint({root:restored,group:f.group,bucket})).rejects.toThrow('destination already exists')
+    expect((await downloadCheckpoint({root:restored,group:f.group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})).sha256).toBe(saved.sha256)
+  })
+  it('rejects missing referenced source files before staging either provider',async()=>{
+    for(const source of ['waipu','joyn']){
+      const f=await epgFixture(source)
+      await rm(f.file)
+      await expect(f.stage()).rejects.toThrow('EPG_BUNDLE_INVALID_PAIRS')
+    }
+  })
+  it('rejects tampered payload bytes and extra files before upload',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket(),receipt=await f.stage()
+    const directory=join(f.root,epgRecoveryPath(f.group))
+    const path=Object.keys(receipt.hashes).find(x=>x.startsWith('state/cache/'))
+    const bytes=await readFile(join(directory,path))
+    await writeFile(join(directory,path),Buffer.concat([bytes,Buffer.from(' ')]))
+    await expect(uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})).rejects.toThrow('EPG_BUNDLE_RECEIPT_MISMATCH')
+    await writeFile(join(directory,path),bytes)
+    await put(directory,'state/unexpected.json',{})
+    await expect(uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})).rejects.toThrow('EPG_BUNDLE_UNEXPECTED_PATH')
+    expect(bucket.objects.size).toBe(0)
+  })
+  it('preserves blocked source health rather than silently resetting the circuit',async()=>{
+    const f=await epgFixture('joyn')
+    await put(f.sourceDirectory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+    await f.stage()
+    expect(JSON.parse(await readFile(join(f.root,epgRecoveryPath(f.group),'state/source-health.json'))).circuit.automaticRunsDisabled).toBe(true)
+  })
+  it('uses the existing generation CAS and expected SHA guard for EPG state',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const first=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const observed=await downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,requirePresent:true,expectedSha256:first.sha256})
+    const next=await epgFixture('joyn')
+    await put(next.sourceDirectory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+    await next.stage()
+    const second=await uploadCheckpoint({root:next.root,group:next.group,bucket,expectedGeneration:observed.pointerGeneration})
+    expect(second.sha256).not.toBe(first.sha256)
+    await expect(uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:observed.pointerGeneration})).rejects.toMatchObject({code:412})
+    await expect(downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,expectedSha256:first.sha256})).rejects.toThrow('snapshot changed')
+  })
+})
