@@ -2,7 +2,7 @@
  * The injected adapter must enforce source admission, transport budgets and circuit
  * persistence. Do not bind a live adapter until failure/circuit handoff is proven.
  */
-import {cp,mkdtemp,readFile,rm} from 'node:fs/promises'
+import {cp,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {downloadCheckpoint,uploadCheckpoint} from './durable-data-checkpoint.mjs'
@@ -16,12 +16,42 @@ const shaOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
 const iso=ms=>new Date(ms).toISOString()
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
 
-async function circuit(directory,source,now){
-  const doc=JSON.parse(await readFile(join(directory,source==='waipu'?'checkpoint.json':'source-health.json'),'utf8'))
+const circuitPath=source=>source==='waipu'?'checkpoint.json':'source-health.json'
+async function readCircuit(directory,source){
+  const doc=JSON.parse(await readFile(join(directory,circuitPath(source)),'utf8'))
+  ensure(doc?.schemaVersion===1&&doc.kind===(source==='waipu'?'waipu-sync-checkpoint':'joyn-source-health'),'EPG_HANDOFF_CIRCUIT_INVALID')
   const c=doc.circuit
   ensure(c&&typeof c.automaticRunsDisabled==='boolean'&&(c.blockedUntil===null||
     typeof c.blockedUntil==='string'&&Number.isFinite(Date.parse(c.blockedUntil))),'EPG_HANDOFF_CIRCUIT_INVALID')
+  return c
+}
+function circuitState(c,now){
   return c.automaticRunsDisabled?'blocked-manual':Date.parse(c.blockedUntil)>now?'blocked-temporary':'clear'
+}
+async function circuit(directory,source,now){
+  return circuitState(await readCircuit(directory,source),now)
+}
+
+// On a newly blocked source, discard all unverified work. Save only its
+// circuit on a fresh copy of the previously verified state. A new scope at
+// the actual finish time also handles a failure across UTC midnight.
+async function persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scope,finished,stoppedCircuit}){
+  const directory=join(root,'circuit-only')
+  await cp(join(bundle,'state'),directory,{recursive:true})
+  const path=join(directory,circuitPath(scope.source))
+  const doc=JSON.parse(await readFile(path,'utf8'))
+  doc.circuit=stoppedCircuit
+  await writeFile(path,JSON.stringify(doc),{mode:0o600})
+  const nextScope=createEpgRecoveryScope({...scope,createdAt:iso(finished)})
+  const nextRoot=join(root,'circuit-checkpoint')
+  const next=await stageEpgRecovery({sourceDirectory:directory,checkpointRoot:nextRoot,group,scope:nextScope,now:finished})
+  const changed='state/'+circuitPath(scope.source)
+  ensure(same(Object.keys(next.hashes),Object.keys(receipt.hashes))&&Object.keys(receipt.hashes).every(k=>
+    k===changed||receipt.hashes[k]===next.hashes[k]),'EPG_HANDOFF_CIRCUIT_SAVE_CHANGED_DATA')
+  const saved=await uploadCheckpoint({root:nextRoot,group,bucket,expectedGeneration:pointer.pointerGeneration})
+  await downloadCheckpoint({root:nextRoot,group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})
+  return {passed:false,status:'source-blocked',circuit:circuitState(stoppedCircuit,finished),
+    sha256:saved.sha256,checkpointWrites:1,circuitPersisted:true,progressAccepted:false,publicationAuthorized:false}
 }
 
 // This compares independently observed cache bytes, not adapter counters.
@@ -78,11 +108,16 @@ export async function runEpgRecoverySection({group,bucket,expectedSha256,station
     if(!plan.selected.length)return {passed:true,status:'no-work',sha256:pointer.sha256,
       selected:0,checkpointWrites:0,publicationAuthorized:false}
     // Internal adapter boundary, currently exercised only by deterministic fixtures.
-    const result=await execute({directory,scope,selected:[...plan.selected]})
-    ensure(result?.status==='complete'||result?.status==='paused-budget','EPG_HANDOFF_ADAPTER_INCOMPLETE')
+    let result,failed=false
+    try{result=await execute({directory,scope,selected:[...plan.selected]})}
+    catch{failed=true}
     const finished=clock()
     ensure(Number.isSafeInteger(finished)&&finished>=started,'EPG_HANDOFF_CLOCK_INVALID')
-    ensure(await circuit(directory,scope.source,finished)==='clear','EPG_HANDOFF_ADAPTER_CIRCUIT_BLOCKED')
+    const stoppedCircuit=await readCircuit(directory,scope.source)
+    if(circuitState(stoppedCircuit,finished)!=='clear'){
+      return await persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scope,finished,stoppedCircuit})
+    }
+    ensure(!failed&&(result?.status==='complete'||result?.status==='paused-budget'),'EPG_HANDOFF_ADAPTER_INCOMPLETE')
     // A section that crosses UTC midnight is not yet a supported execution
     // case. Between sections, however, the horizon rolls without discarding overlap.
     const after=await inspectEpgCache({directory,scope,now:finished})

@@ -613,3 +613,71 @@ describe('shared isolated EPG handoff section',()=>{
       maxTasks:1,clock:()=>epgNow,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('EPG_HANDOFF_ADMISSION_BLOCKED')
   })
 })
+
+
+describe('isolated EPG failure/circuit handoff',()=>{
+  it.each(['waipu','joyn'])('persists %s stop without accepting any failed work, even over midnight',async source=>{
+    const f=await epgFixture(source),bucket=fakeBucket()
+    const original=await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const started=Date.parse('2026-12-06T23:59:00Z'),finished=Date.parse('2026-12-07T00:01:00Z')
+    let now=started
+    const blocked={automaticRunsDisabled:source==='waipu',blockedUntil:source==='waipu'?null:new Date(finished+3600000).toISOString(),
+      openedAt:new Date(started).toISOString(),reason:source==='waipu'?'FORBIDDEN_STOP':'JOYN_SOURCE_RATE_LIMIT'}
+    const options={group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,maxTasks:1,clock:()=>now}
+    const result=await runEpgRecoverySection({...options,execute:async({directory})=>{
+      const path=source==='waipu'?'checkpoint.json':'source-health.json'
+      const doc=JSON.parse(await readFile(join(directory,path)))
+      doc.circuit=blocked
+      if(source==='waipu')doc.slots={}
+      await put(directory,path,doc)
+      // Corrupt the disposable data copy as well; only circuit may survive.
+      await put(directory,'cache/unverified.json',{notAccepted:true})
+      now=finished
+      throw Error('simulated provider stop')
+    }})
+    expect(result).toMatchObject({passed:false,status:'source-blocked',circuit:source==='waipu'?'blocked-manual':'blocked-temporary',
+      circuitPersisted:true,checkpointWrites:1,progressAccepted:false,publicationAuthorized:false})
+    expect(result.sha256).not.toBe(saved.sha256)
+    const restored=await workspace()
+    await downloadCheckpoint({root:restored,group:f.group,bucket,requirePresent:true,expectedSha256:result.sha256})
+    const directory=join(restored,epgRecoveryPath(f.group))
+    const next=await validateEpgRecoveryDirectory(directory,f.group)
+    const changed='state/'+(source==='waipu'?'checkpoint.json':'source-health.json')
+    expect(next.scope.start).toBe('2026-12-07T00:00:00.000Z')
+    expect(next.hashes[changed]).not.toBe(original.hashes[changed])
+    for(const key of Object.keys(original.hashes).filter(k=>k!==changed))expect(next.hashes[key]).toBe(original.hashes[key])
+    const doc=JSON.parse(await readFile(join(directory,changed)))
+    expect(doc.circuit).toEqual(blocked)
+    if(source==='waipu')expect(Object.keys(doc.slots)).toHaveLength(1)
+    await expect(runEpgRecoverySection({...options,expectedSha256:result.sha256,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('EPG_HANDOFF_ADMISSION_BLOCKED')
+  })
+  it('does not save failed work when circuit is still clear',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    await expect(runEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async({directory})=>{
+        await put(directory,'checkpoint.json',{kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{}})
+        throw Error('simulated local failure')
+      }})).rejects.toThrow('EPG_HANDOFF_ADAPTER_INCOMPLETE')
+    expect((await downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,expectedSha256:saved.sha256})).sha256).toBe(saved.sha256)
+  })
+  it('does not claim a stop is persisted when the pointer CAS fails',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options)=>{
+      const handle=file(name,options)
+      if(name.endsWith('/latest.json'))handle.save=async()=>{throw Object.assign(Error('conflict'),{code:412})}
+      return handle
+    }
+    await expect(runEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async({directory})=>{
+        await put(directory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+        return {status:'failed'}
+      }})).rejects.toMatchObject({code:412})
+    expect((await downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,expectedSha256:saved.sha256})).sha256).toBe(saved.sha256)
+  })
+})
