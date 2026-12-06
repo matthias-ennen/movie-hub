@@ -10,6 +10,7 @@ import {epgRecoveryPath,stageEpgRecovery,validateEpgRecoveryDirectory} from './e
 import {createEpgRecoveryScope} from './epg-recovery-scope.mjs'
 import {inspectEpgCache} from './epg-cache-observation.mjs'
 import {planPipelineTasks} from './pipeline-task-plan.mjs'
+import {beginPipelineExecution,settlePipelineExecution} from './pipeline-execution-admission.mjs'
 
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
 const shaOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
@@ -129,5 +130,27 @@ export async function runEpgRecoverySection({group,bucket,expectedSha256,station
     return {passed:true,status:result.status,sha256:saved.sha256,mode:plan.mode,selected:plan.selected.length,
       previousScopeSha256:receipt.scope.scopeSha256,scopeSha256:scope.scopeSha256,
       progress,checkpointWrites:1,publicationAuthorized:false}
+  }finally{await rm(root,{recursive:true,force:true})}
+}
+
+
+// The journal is committed and read back before any adapter can execute.
+// Unknown failures deliberately leave the journal active, including failures
+// after a successful archive CAS but before journal settlement. No takeover.
+export async function runAdmittedEpgRecoverySection(options={}){
+  const {group,bucket,expectedSha256,clock=Date.now}=options
+  ensure(shaOK(expectedSha256),'EPG_HANDOFF_OPTIONS_INVALID')
+  const root=await mkdtemp(join(tmpdir(),'moviehub-epg-admission-'))
+  try{
+    await downloadCheckpoint({root,group,bucket,apply:false,requirePresent:true,expectedSha256})
+    const admission=await beginPipelineExecution({bucket,group,inputSha256:expectedSha256,now:clock()})
+    const result=await runEpgRecoverySection(options)
+    ensure(result?.publicationAuthorized===false&&shaOK(result.sha256)&&(
+      (result.passed===true&&['complete','paused-budget','no-work'].includes(result.status))||
+      (result.passed===false&&result.status==='source-blocked'&&result.circuitPersisted===true&&result.progressAccepted===false)
+    ),'EPG_HANDOFF_SETTLEMENT_INVALID')
+    await downloadCheckpoint({root,group,bucket,apply:false,requirePresent:true,expectedSha256:result.sha256})
+    await settlePipelineExecution({bucket,group,admission,outputSha256:result.sha256,outcome:result.status,now:clock()})
+    return {...result,executionSettled:true}
   }finally{await rm(root,{recursive:true,force:true})}
 }

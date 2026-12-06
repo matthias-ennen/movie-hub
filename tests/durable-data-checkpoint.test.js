@@ -681,3 +681,101 @@ describe('isolated EPG failure/circuit handoff',()=>{
     expect((await downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,expectedSha256:saved.sha256})).sha256).toBe(saved.sha256)
   })
 })
+
+
+import {beginPipelineExecution,settlePipelineExecution} from '../scripts/pipeline-execution-admission.mjs'
+import {runAdmittedEpgRecoverySection} from '../scripts/epg-recovery-handoff.mjs'
+describe('durable isolated pipeline execution admission',()=>{
+  const group='epg-joyn-recovery',inputSha256='a'.repeat(64),outputSha256='b'.repeat(64)
+  const journalPath='pipeline-execution/v1/'+group+'/journal.json'
+  it('admits only one concurrent execution and never automatically takes over an active journal',async()=>{
+    const bucket=fakeBucket(),options={bucket,group,inputSha256,now:epgNow}
+    const results=await Promise.allSettled([beginPipelineExecution(options),beginPipelineExecution(options)])
+    expect(results.filter(x=>x.status==='fulfilled')).toHaveLength(1)
+    expect(results.filter(x=>x.status==='rejected')).toHaveLength(1)
+    await expect(beginPipelineExecution({...options,now:epgNow+60*86400000})).rejects.toThrow('PIPELINE_EXECUTION_REVIEW_REQUIRED')
+  })
+  it('allows next admission only from the settled exact SHA and rejects stale owners',async()=>{
+    const bucket=fakeBucket(),options={bucket,group,inputSha256,now:epgNow}
+    const first=await beginPipelineExecution(options)
+    await settlePipelineExecution({bucket,group,admission:first,outputSha256,outcome:'paused-budget',now:epgNow+1})
+    await expect(beginPipelineExecution({...options,now:epgNow+2})).rejects.toThrow('PIPELINE_EXECUTION_SNAPSHOT_CHANGED')
+    const second=await beginPipelineExecution({...options,inputSha256:outputSha256,now:epgNow+2})
+    await expect(settlePipelineExecution({bucket,group,admission:first,outputSha256,outcome:'complete',now:epgNow+3})).rejects.toThrow('PIPELINE_EXECUTION_OWNERSHIP_LOST')
+    expect(second.value.inputSha256).toBe(outputSha256)
+  })
+  it('fails closed on uncertain journal history and corrupt journal',async()=>{
+    const bucket=fakeBucket(),options={bucket,group,inputSha256,now:epgNow}
+    bucket.objects.set('pipeline-execution/v1/'+group+'/retained.json',Buffer.from('{}'))
+    await expect(beginPipelineExecution(options)).rejects.toThrow('PIPELINE_EXECUTION_HISTORY_UNCERTAIN')
+    bucket.objects.clear()
+    await beginPipelineExecution(options)
+    bucket.objects.set(journalPath,Buffer.from('{}'))
+    await expect(beginPipelineExecution(options)).rejects.toThrow('PIPELINE_EXECUTION_JOURNAL_INVALID')
+  })
+  it('does not execute after unconfirmed admission readback',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options)=>{
+      const handle=file(name,options)
+      if(name===journalPath&&options?.generation)handle.download=async()=>{throw Error('journal readback failed')}
+      return handle
+    }
+    let executions=0
+    await expect(runAdmittedEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async()=>{executions++;return {status:'complete'}}})).rejects.toThrow('journal readback failed')
+    expect(executions).toBe(0)
+    expect(JSON.parse(bucket.objects.get(journalPath).toString()).state).toBe('active')
+  })
+  it('leaves uncertain failed work active and refuses a subsequent adapter call',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    let executions=0
+    const options={group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async()=>{executions++;throw Error('unexpected failure')}}
+    await expect(runAdmittedEpgRecoverySection(options)).rejects.toThrow('EPG_HANDOFF_ADAPTER_INCOMPLETE')
+    await expect(runAdmittedEpgRecoverySection(options)).rejects.toThrow('PIPELINE_EXECUTION_REVIEW_REQUIRED')
+    expect(executions).toBe(1)
+  })
+  it('settles a readback-verified circuit-only stop and binds the journal to its new SHA',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const result=await runAdmittedEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async({directory})=>{
+        await put(directory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+        return {status:'failed'}
+      }})
+    expect(result).toMatchObject({passed:false,status:'source-blocked',executionSettled:true,circuitPersisted:true})
+    expect(JSON.parse(bucket.objects.get(journalPath).toString())).toMatchObject({state:'settled',outcome:'source-blocked',outputSha256:result.sha256})
+  })
+  it('refuses another execution after archive commit but failed journal settlement',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options)=>{
+      const handle=file(name,options)
+      if(name===journalPath){
+        const save=handle.save.bind(handle)
+        handle.save=async(value,settings)=>{
+          if(JSON.parse(value).state==='settled')throw Error('journal settlement failed')
+          return save(value,settings)
+        }
+      }
+      return handle
+    }
+    const options={group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:async({directory})=>{
+        await put(directory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+        return {status:'failed'}
+      }}
+    await expect(runAdmittedEpgRecoverySection(options)).rejects.toThrow('journal settlement failed')
+    const newer=await downloadCheckpoint({root:f.root,group:f.group,bucket,apply:false,requirePresent:true})
+    expect(newer.sha256).not.toBe(saved.sha256)
+    await expect(runAdmittedEpgRecoverySection({...options,expectedSha256:newer.sha256,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('PIPELINE_EXECUTION_REVIEW_REQUIRED')
+  })
+})
