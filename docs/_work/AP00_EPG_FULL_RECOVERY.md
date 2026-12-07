@@ -120,3 +120,21 @@ GitHub main commit `819c160367efd5eeabcb03c6d6619b3eafd54755`, [run 47680954971]
 - Main CI 47680954970, APK 47680954941 and Deploy Firebase 47680954864 successful. Repeated nonfatal PassThrough MaxListenersExceededWarning in archive handling; cause still unverified, tracked as a remaining reliability concern. Ordinary code deployment is separate from the seed's zero production-data writes.
 
 Next: add the explicit Joyn seed marker to the same workflow, with mutually exclusive push markers. No repeat Waipu initialization, no provider calls, no publication. This confirms only the empty isolated archive and historical provenance; current source admission and actual payload continuation remain separate. The first actual Waipu 228-stage call still requires explicit stage evidence from current production configuration, not synthetic stability history.
+
+
+## Real Joyn cold-seed receipt — 2026-12-06
+
+Main commit `abfefbccc4ddf98378d5a4bc41754726dd88190c`, run 47690333743, job 146211110864, success at 19:16:15 UTC. Historical inventory 123 stations, 14 days, 56 missing root windows; zero acquired tasks. One private GCS write with CAS0 and exact SHA readback; zero source HTTP or production data writes; publicationAuthorized false, liveAdmission false.
+
+- Archive SHA-256: `f319cb78e2297290d9647d22d11e49674414946da6cb0d0045a4ccc515642dfd`
+- Scope SHA-256: `07dbba2138f9c09a530c8c6a22c5f2ae2ba360d721db05b375a6fa62dc05d400`
+- Production reference SHA-256: `a68a4373ca72909b6d933dc21fc7fcbf732e6ee576b2f86fe6203f7144aaee59`, saved 2026-12-03T12:38:23.213Z; historical inventory observed 2026-12-03T12:33:52.282Z.
+- Main CI 47690333755, APK 47690333763 and Deploy Firebase 47690333670 successful. Repeated nonfatal PassThrough listener warnings remain an open reliability concern.
+
+## First bounded Waipu live-pilot admission
+
+The first-pilot entrypoint binds the exact verified empty 14-day / 228-station cold-seed SHA and original production reference SHA, checks both source circuits and reference age (at most 30 days), verifies the configured station IDs, and conservatively recognizes the existing production workflow's explicit 228-stage approval and command. It does not create fictitious stability history. The approved stage is passed to the existing coordinator only after these checks. A changed production reference requires review rather than silently proceeding.
+
+An explicit main-only workflow shares the firebase-production concurrency boundary, has a 30-minute timeout, and refuses a late UTC start. It uses the admitted recovery wrapper, with at most 20 selected grid tasks and the already established 150 total HTTP-start ceiling, including inventory and grid metadata. The existing Waipu pacing, request gate, circuit and exact selected-station checks still apply. The private archive and journal are read back on completion. No production data publication, no automatic schedule or continuation. The push marker must be used only after CI passes. Three additional offline cases test stage recognition, integrated 228-stage selected-task execution and rejection of changed reference/late start without source calls. This PR itself performs no live provider call.
+
+The first live result must prove actual valid cache pairs and private handoff; even a successful 20-task section does not establish 14-day programme coverage. The remainder requires a separately reviewed bounded continuation using the new SHA, current source admission, rolling scope and fresh inventory. Joyn live execution remains separate. Current production circuits are read-only references; an isolated uncertain journal or source stop must not be bypassed by launching another live path. No stage promotion, production request-limit, permission or schedule change.

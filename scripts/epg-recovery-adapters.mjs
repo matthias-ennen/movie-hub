@@ -36,11 +36,11 @@ export function createEpgSectionTransport({source,limit,request}){
     return response
   }}
 }
-export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep}){
+export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep,approvedWaipuStage}){
   const transport=createEpgSectionTransport({source:scope.source,limit:requestLimit,request})
   const section={keys:selected,stationIds:scope.stationIds,start:scope.start}
   if(scope.source==='waipu'){
-    const result=await runWaipuSync({stage:scope.stage,horizonDays:scope.days,
+    const result=await runWaipuSync({stage:scope.stage,horizonDays:scope.days,approvedStage:approvedWaipuStage,
       requestBudget:requestLimit,paceMs:400,jitterMs:75,maxRetries:0,now:clock,...(sleep?{sleep}:{}),
       client:new WaipuPublicApiClient({fetchImpl:transport.fetch,now:clock}),
       statePath:join(directory,'checkpoint.json'),statusPath:join(directory,'status.json'),
@@ -73,12 +73,12 @@ export async function executeOriginalEpgSection({directory,scope,selected,reques
     return {status:'failed',sourceRequests:transport.count(),stopReason:transport.stopped()}
   }
 }
-export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,...options}={}){
+export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,approvedWaipuStage,...options}={}){
   const source=options.group==='epg-waipu-recovery'?'waipu':options.group==='epg-joyn-recovery'?'joyn':null
   ensure(source&&typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>=(source==='joyn'?40:1)&&requestLimit<=caps[source],'EPG_TRANSPORT_OPTIONS_INVALID')
   let transportReceipt=null
   const result=await runAdmittedEpgRecoverySection({...options,execute:async input=>{
-    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,clock:options.clock})
+    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,approvedWaipuStage,clock:options.clock})
     return transportReceipt
   }})
   return {...result,transport:transportReceipt}
