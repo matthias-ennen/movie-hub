@@ -984,3 +984,65 @@ describe('first live Joyn pilot admission (offline transport)',()=>{
     expect(JSON.parse(f.bucket.objects.get('pipeline-execution/v1/epg-joyn-recovery/journal.json').toString()).state).toBe('active')
   })
 })
+
+
+describe('efficient admitted EPG handoff',()=>{
+  it('downloads the verified input and final archive exactly once each',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const file=bucket.file.bind(bucket),downloads=[]
+    bucket.file=(name,options)=>{
+      const handle=file(name,options),download=handle.download.bind(handle)
+      handle.download=async(...args)=>{if(name.endsWith('.tar.gz'))downloads.push(name);return download(...args)}
+      return handle
+    }
+    const now=epgNow+60000
+    const result=await runAdmittedEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>now,execute:async({directory,scope,selected})=>{
+        const key=selected[0], [from,to]=key.split('_').map(Number),fetchedAt=new Date(now).toISOString()
+        const doc=JSON.parse(await readFile(join(directory,'checkpoint.json')))
+        doc.windows[key]={fetchedAt,count:0,inventory:JSON.stringify(scope.stationIds)}
+        await put(directory,'cache/'+key+'.json',{from,to,fetchedAt,items:[]})
+        await put(directory,'checkpoint.json',doc)
+        return {status:'complete'}
+      }})
+    expect(result).toMatchObject({passed:true,executionSettled:true,progress:{added:1,lost:0}})
+    expect(downloads).toHaveLength(2)
+    expect(new Set(downloads).size).toBe(2)
+  })
+  it('rejects a known blocked source before creating a new active execution journal',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await put(f.sourceDirectory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:{automaticRunsDisabled:true,blockedUntil:null}})
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    await expect(runAdmittedEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:()=>{throw Error('must not execute')}})).rejects.toThrow('EPG_HANDOFF_ADMISSION_BLOCKED')
+    expect([...bucket.objects.keys()].some(k=>k.startsWith('pipeline-execution/'))).toBe(false)
+  })
+  it('rejects even a same-byte pointer rewrite after journal admission before source work',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket()
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const pointerName=[...bucket.objects.keys()].find(k=>k.endsWith('/latest.json'))
+    const file=bucket.file.bind(bucket)
+    bucket.file=(name,options)=>{
+      const handle=file(name,options)
+      if(name.startsWith('pipeline-execution/')&&!options?.generation){
+        const save=handle.save.bind(handle)
+        handle.save=async(value,settings)=>{
+          await save(value,settings)
+          const pointer=file(pointerName)
+          const [meta]=await pointer.getMetadata()
+          await pointer.save(bucket.objects.get(pointerName),{preconditionOpts:{ifGenerationMatch:Number(meta.generation)}})
+        }
+      }
+      return handle
+    }
+    let executed=0
+    await expect(runAdmittedEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:1,clock:()=>epgNow,execute:()=>{executed++;return {status:'complete'}}})).rejects.toThrow('Checkpoint pointer changed after verified restore')
+    expect(executed).toBe(0)
+    expect(JSON.parse(bucket.objects.get('pipeline-execution/v1/epg-joyn-recovery/journal.json').toString()).state).toBe('active')
+  })
+})
