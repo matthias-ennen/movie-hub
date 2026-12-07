@@ -5,12 +5,12 @@
 import {cp,mkdtemp,readFile,writeFile,rm} from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {downloadCheckpoint,uploadCheckpoint} from './durable-data-checkpoint.mjs'
+import {downloadCheckpoint,uploadCheckpoint,assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
 import {epgRecoveryPath,stageEpgRecovery,validateEpgRecoveryDirectory} from './epg-recovery-bundle.mjs'
 import {createEpgRecoveryScope} from './epg-recovery-scope.mjs'
 import {inspectEpgCache} from './epg-cache-observation.mjs'
 import {planPipelineTasks} from './pipeline-task-plan.mjs'
-import {beginPipelineExecution,settlePipelineExecution} from './pipeline-execution-admission.mjs'
+import {assertPipelineExecutionAvailable,beginPipelineExecution,settlePipelineExecution} from './pipeline-execution-admission.mjs'
 
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
 const shaOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
@@ -50,9 +50,9 @@ async function persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scop
   ensure(same(Object.keys(next.hashes),Object.keys(receipt.hashes))&&Object.keys(receipt.hashes).every(k=>
     k===changed||receipt.hashes[k]===next.hashes[k]),'EPG_HANDOFF_CIRCUIT_SAVE_CHANGED_DATA')
   const saved=await uploadCheckpoint({root:nextRoot,group,bucket,expectedGeneration:pointer.pointerGeneration})
-  await downloadCheckpoint({root:nextRoot,group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})
-  return {passed:false,status:'source-blocked',circuit:circuitState(stoppedCircuit,finished),
-    sha256:saved.sha256,checkpointWrites:1,circuitPersisted:true,progressAccepted:false,publicationAuthorized:false}
+  const verified=await downloadCheckpoint({root:nextRoot,group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})
+  return {pointer:verified,result:{passed:false,status:'source-blocked',circuit:circuitState(stoppedCircuit,finished),
+    sha256:saved.sha256,checkpointWrites:1,circuitPersisted:true,progressAccepted:false,publicationAuthorized:false}}
 }
 
 // This compares independently observed cache bytes, not adapter counters.
@@ -89,11 +89,12 @@ export function verifyEpgHandoffProgress(before,after,selected,startedAt){
     acquisitionComplete:after.counts.missing===0&&after.counts.due===0}
 }
 
-export async function runEpgRecoverySection({group,bucket,expectedSha256,stationIds,maxTasks,execute,clock=Date.now}={}){
+async function runSection({group,bucket,expectedSha256,stationIds,maxTasks,execute,clock=Date.now}={},admitted=false){
   ensure(shaOK(expectedSha256)&&typeof execute==='function','EPG_HANDOFF_OPTIONS_INVALID')
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-handoff-'))
   try{
     const pointer=await downloadCheckpoint({root,group,bucket,requirePresent:true,expectedSha256})
+    if(admitted)await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock()})
     const bundle=join(root,epgRecoveryPath(group))
     const receipt=await validateEpgRecoveryDirectory(bundle,group)
     const started=clock()
@@ -106,8 +107,22 @@ export async function runEpgRecoverySection({group,bucket,expectedSha256,station
     const plan=planPipelineTasks({expectedKeys:before.expectedKeys,observations:before.observations,
       restoreState:'verified',circuit:await circuit(directory,scope.source,started),maxTasks})
     ensure(plan.mode!=='blocked','EPG_HANDOFF_ADMISSION_BLOCKED')
-    if(!plan.selected.length)return {passed:true,status:'no-work',sha256:pointer.sha256,
-      selected:0,checkpointWrites:0,publicationAuthorized:false}
+    // Admission follows successful restore and local planning, but precedes every
+    // external adapter call. Recheck the pointer after acquiring the journal.
+    const admission=admitted?await beginPipelineExecution({bucket,group,inputSha256:pointer.sha256,now:clock()}):null
+    if(admission)await assertCheckpointPointerUnchanged({bucket,group,pointer})
+    const finish=async(result,verifiedPointer)=>{
+      if(!admission)return result
+      ensure(result.publicationAuthorized===false&&shaOK(result.sha256)&&result.sha256===verifiedPointer.sha256&&(
+        (result.passed===true&&['complete','paused-budget','no-work'].includes(result.status))||
+        (result.passed===false&&result.status==='source-blocked'&&result.circuitPersisted===true&&result.progressAccepted===false)
+      ),'EPG_HANDOFF_SETTLEMENT_INVALID')
+      await assertCheckpointPointerUnchanged({bucket,group,pointer:verifiedPointer})
+      await settlePipelineExecution({bucket,group,admission,outputSha256:result.sha256,outcome:result.status,now:clock()})
+      return {...result,executionSettled:true}
+    }
+    if(!plan.selected.length)return await finish({passed:true,status:'no-work',sha256:pointer.sha256,
+      selected:0,checkpointWrites:0,publicationAuthorized:false},pointer)
     // Internal adapter boundary, currently exercised only by deterministic fixtures.
     let result,failed=false
     try{result=await execute({directory,scope,selected:[...plan.selected]})}
@@ -116,7 +131,8 @@ export async function runEpgRecoverySection({group,bucket,expectedSha256,station
     ensure(Number.isSafeInteger(finished)&&finished>=started,'EPG_HANDOFF_CLOCK_INVALID')
     const stoppedCircuit=await readCircuit(directory,scope.source)
     if(circuitState(stoppedCircuit,finished)!=='clear'){
-      return await persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scope,finished,stoppedCircuit})
+      const stopped=await persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scope,finished,stoppedCircuit})
+      return await finish(stopped.result,stopped.pointer)
     }
     ensure(!failed&&(result?.status==='complete'||result?.status==='paused-budget'),'EPG_HANDOFF_ADAPTER_INCOMPLETE')
     // A section that crosses UTC midnight is not yet a supported execution
@@ -126,31 +142,19 @@ export async function runEpgRecoverySection({group,bucket,expectedSha256,station
     const nextRoot=join(root,'next')
     await stageEpgRecovery({sourceDirectory:directory,checkpointRoot:nextRoot,group,scope,now:finished})
     const saved=await uploadCheckpoint({root:nextRoot,group,bucket,expectedGeneration:pointer.pointerGeneration})
-    await downloadCheckpoint({root:nextRoot,group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})
-    return {passed:true,status:result.status,sha256:saved.sha256,mode:plan.mode,selected:plan.selected.length,
+    const verified=await downloadCheckpoint({root:nextRoot,group,bucket,apply:false,requirePresent:true,expectedSha256:saved.sha256})
+    return await finish({passed:true,status:result.status,sha256:saved.sha256,mode:plan.mode,selected:plan.selected.length,
       previousScopeSha256:receipt.scope.scopeSha256,scopeSha256:scope.scopeSha256,
-      progress,checkpointWrites:1,publicationAuthorized:false}
+      progress,checkpointWrites:1,publicationAuthorized:false},verified)
   }finally{await rm(root,{recursive:true,force:true})}
 }
 
 
-// The journal is committed and read back before any adapter can execute.
-// Unknown failures deliberately leave the journal active, including failures
-// after a successful archive CAS but before journal settlement. No takeover.
+// Offline helper retains its original interface. The live wrapper always uses
+// the admitted path, with no caller-supplied admission or verified-pointer bypass.
+export async function runEpgRecoverySection(options={}){
+  return runSection(options,false)
+}
 export async function runAdmittedEpgRecoverySection(options={}){
-  const {group,bucket,expectedSha256,clock=Date.now}=options
-  ensure(shaOK(expectedSha256),'EPG_HANDOFF_OPTIONS_INVALID')
-  const root=await mkdtemp(join(tmpdir(),'moviehub-epg-admission-'))
-  try{
-    await downloadCheckpoint({root,group,bucket,apply:false,requirePresent:true,expectedSha256})
-    const admission=await beginPipelineExecution({bucket,group,inputSha256:expectedSha256,now:clock()})
-    const result=await runEpgRecoverySection(options)
-    ensure(result?.publicationAuthorized===false&&shaOK(result.sha256)&&(
-      (result.passed===true&&['complete','paused-budget','no-work'].includes(result.status))||
-      (result.passed===false&&result.status==='source-blocked'&&result.circuitPersisted===true&&result.progressAccepted===false)
-    ),'EPG_HANDOFF_SETTLEMENT_INVALID')
-    await downloadCheckpoint({root,group,bucket,apply:false,requirePresent:true,expectedSha256:result.sha256})
-    await settlePipelineExecution({bucket,group,admission,outputSha256:result.sha256,outcome:result.status,now:clock()})
-    return {...result,executionSettled:true}
-  }finally{await rm(root,{recursive:true,force:true})}
+  return runSection(options,true)
 }

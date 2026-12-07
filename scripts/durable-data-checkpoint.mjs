@@ -265,6 +265,18 @@ async function readPointer(bucket, group) {
   }
 }
 
+// Recheck the pointer identity after a verified restore, without downloading
+// the same archive again. This is not a substitute for payload verification.
+export async function assertCheckpointPointerUnchanged({bucket,group,pointer}){
+  paths(group)
+  const observed=await readPointer(bucket,group)
+  if(!pointer||!observed||observed.pointerGeneration!==pointer.pointerGeneration||
+    observed.object!==pointer.object||observed.sha256!==pointer.sha256||
+    observed.size!==pointer.size||observed.savedAt!==pointer.savedAt)
+    throw Error('Checkpoint pointer changed after verified restore.')
+  return observed
+}
+
 export async function uploadCheckpoint({ root, group, bucket, expectedGeneration }) {
   if (!validGeneration(expectedGeneration)) throw new Error('Checkpoint upload requires the generation observed during restore (0 for confirmed initial creation).')
   const value = await makeArchive({ root, group })
