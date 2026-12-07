@@ -10,7 +10,7 @@ import {epgRecoveryPath,stageEpgRecovery,validateEpgRecoveryDirectory} from './e
 import {createEpgRecoveryScope} from './epg-recovery-scope.mjs'
 import {inspectEpgCache} from './epg-cache-observation.mjs'
 import {planPipelineTasks} from './pipeline-task-plan.mjs'
-import {beginPipelineExecution,settlePipelineExecution} from './pipeline-execution-admission.mjs'
+import {assertPipelineExecutionAvailable,beginPipelineExecution,settlePipelineExecution} from './pipeline-execution-admission.mjs'
 
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
 const shaOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
@@ -94,6 +94,7 @@ async function runSection({group,bucket,expectedSha256,stationIds,maxTasks,execu
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-handoff-'))
   try{
     const pointer=await downloadCheckpoint({root,group,bucket,requirePresent:true,expectedSha256})
+    if(admitted)await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock()})
     const bundle=join(root,epgRecoveryPath(group))
     const receipt=await validateEpgRecoveryDirectory(bundle,group)
     const started=clock()
