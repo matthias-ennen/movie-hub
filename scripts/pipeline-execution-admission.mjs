@@ -51,9 +51,10 @@ async function commit(bucket,group,value,generation){
   ensure(observed&&same(observed.value,value),'PIPELINE_EXECUTION_READBACK_MISMATCH')
   return observed
 }
-async function checkAdmission({bucket,group,inputSha256,now=Date.now()}){
+async function checkAdmission({bucket,group,inputSha256,now=Date.now(),requireExisting=false}){
   ensure(shaOK(inputSha256)&&Number.isSafeInteger(now),'PIPELINE_EXECUTION_OPTIONS_INVALID')
   const previous=await readJournal(bucket,group)
+  ensure(!requireExisting||previous,'PIPELINE_EXECUTION_HISTORY_REQUIRED')
   ensure(!previous||previous.value.state==='settled','PIPELINE_EXECUTION_REVIEW_REQUIRED')
   ensure(!previous||previous.value.outputSha256===inputSha256,'PIPELINE_EXECUTION_SNAPSHOT_CHANGED')
   ensure(!previous||now>=Date.parse(previous.value.finishedAt),'PIPELINE_EXECUTION_CLOCK_INVALID')
@@ -64,8 +65,8 @@ async function checkAdmission({bucket,group,inputSha256,now=Date.now()}){
 export async function assertPipelineExecutionAvailable(options){
   await checkAdmission(options)
 }
-export async function beginPipelineExecution({bucket,group,inputSha256,now=Date.now()}){
-  const previous=await checkAdmission({bucket,group,inputSha256,now})
+export async function beginPipelineExecution({bucket,group,inputSha256,now=Date.now(),requireExisting=false}){
+  const previous=await checkAdmission({bucket,group,inputSha256,now,requireExisting})
   const value={kind:'moviehub-pipeline-execution',version:1,group,runId:randomUUID(),
     inputSha256,startedAt:new Date(now).toISOString(),state:'active',finishedAt:null,outputSha256:null,outcome:null,publicationAuthorized:false}
   return commit(bucket,group,value,previous?.generation??'0')
