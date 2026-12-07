@@ -941,3 +941,46 @@ describe('first live Waipu pilot admission (offline transport)',()=>{
     expect(calls).toBe(0)
   })
 })
+
+
+import {runJoynRecoveryPilot} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
+describe('first live Joyn pilot admission (offline transport)',()=>{
+  async function seed(){
+    const root=await workspace(),bucket=fakeBucket()
+    const at=new Date(Date.now()-60000).toISOString()
+    const from=Math.floor(Date.parse(at)/21600000)*21600000,to=from+21600000,key=from+'_'+to
+    await put(root,'artifacts/joyn-sync/checkpoint.json',{kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{[key]:{fetchedAt:at,count:0,inventory:'["a","b"]'}}})
+    await put(root,'artifacts/joyn-sync/cache/'+key+'.json',{from,to,fetchedAt:at,items:[]})
+    await put(root,'artifacts/joyn-sync/source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:epgCircuit})
+    const production=await uploadCheckpoint({root,group:'joyn',bucket,expectedGeneration:'0'})
+    const saved=await runIsolatedEpgSeed({bucket,source:'joyn'})
+    return {root,bucket,production,saved,now:Math.ceil(Date.now()/86400000)*86400000+12*3600000}
+  }
+  function fixture(calls,ids=['a','b']){
+    return async(input)=>{
+      const url=new URL(input),op=url.searchParams.get('operationName')
+      calls.push(op||url.hostname)
+      if(url.hostname==='www.joyn.de')return new Response('xApiKey:"'+'a'.repeat(32)+'"')
+      const data=url.hostname==='auth.joyn.de'?{access_token:'fixture'}:
+        op==='LiveChannelsAndEPG'?{data:{liveStreams:ids.map(id=>({id}))}}:
+        {data:{epgEventsV2:{items:[]}}}
+      return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}})
+    }
+  }
+  it('restores exact historical inventory, verifies current inventory and commits four selected roots',async()=>{
+    const f=await seed(),calls=[]
+    const result=await runJoynRecoveryPilot({bucket:f.bucket,expectedSha256:f.saved.sha256,clock:()=>f.now,sleep:async()=>{},request:fixture(calls)})
+    expect(result).toMatchObject({kind:'moviehub-ap00-joyn-first-pilot',passed:true,executionSettled:true,progress:{added:4,lost:0,pending:52},
+      transport:{sourceRequests:calls.length,stopReason:null},productionDataWrites:0,publicationAuthorized:false})
+    expect(calls.filter(x=>x==='EpgEventsV2Enrichment')).toHaveLength(4)
+    expect(calls.filter(x=>x==='LiveChannelsAndEPG')).toHaveLength(1)
+    expect((await downloadCheckpoint({root:f.root,group:'joyn',bucket:f.bucket,apply:false})).sha256).toBe(f.production.sha256)
+  })
+  it('refuses current inventory drift before EPG HTTP and retains original archive',async()=>{
+    const f=await seed(),calls=[]
+    await expect(runJoynRecoveryPilot({bucket:f.bucket,expectedSha256:f.saved.sha256,clock:()=>f.now,sleep:async()=>{},request:fixture(calls,['a','c'])})).rejects.toThrow('EPG_HANDOFF_ADAPTER_INCOMPLETE')
+    expect(calls.filter(x=>x==='EpgEventsV2Enrichment')).toHaveLength(0)
+    expect((await downloadCheckpoint({root:f.root,group:'epg-joyn-recovery',bucket:f.bucket,apply:false})).sha256).toBe(f.saved.sha256)
+    expect(JSON.parse(f.bucket.objects.get('pipeline-execution/v1/epg-joyn-recovery/journal.json').toString()).state).toBe('active')
+  })
+})
