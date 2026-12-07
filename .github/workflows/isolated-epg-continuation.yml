@@ -1,0 +1,59 @@
+name: Isolated EPG recovery continuation (private checkpoint only)
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Isolated EPG source
+        type: choice
+        options: [waipu, joyn]
+        required: true
+      expected_sha256:
+        description: Exact SHA-256 from the previous verified settled section
+        type: string
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/isolated-epg-continuation.yml
+permissions:
+  contents: read
+env:
+  DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+  DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+  ISOLATED_EPG_CONTINUATION: 'true'
+jobs:
+  continuation:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-waipu-continuation-first-once]'))) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Require existing private checkpoint bucket
+        run: |
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test "$DATA_CHECKPOINT_BUCKET" = movie-hub-62459-nightly-checkpoints
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Verify and continue the existing isolated EPG snapshot
+        env:
+          CONTINUATION_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'waipu' }}
+          EPG_PILOT_EXPECTED_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha256 || 'cc838c80bff9321cbcd0efdaaca9d9b2c4bfff7f3924009fbc6470346e722497' }}
+        run: |
+          test "$CONTINUATION_SOURCE" = waipu || test "$CONTINUATION_SOURCE" = joyn
+          [[ "$EPG_PILOT_EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          node scripts/run-isolated-waipu-recovery-pilot.mjs "$CONTINUATION_SOURCE" continue
