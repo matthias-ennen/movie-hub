@@ -89,12 +89,12 @@ export function verifyEpgHandoffProgress(before,after,selected,startedAt){
     acquisitionComplete:after.counts.missing===0&&after.counts.due===0}
 }
 
-async function runSection({group,bucket,expectedSha256,stationIds,maxTasks,execute,clock=Date.now}={},admitted=false){
+async function runSection({group,bucket,expectedSha256,stationIds,maxTasks,execute,clock=Date.now,requireExistingJournal=false}={},admitted=false){
   ensure(shaOK(expectedSha256)&&typeof execute==='function','EPG_HANDOFF_OPTIONS_INVALID')
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-handoff-'))
   try{
     const pointer=await downloadCheckpoint({root,group,bucket,requirePresent:true,expectedSha256})
-    if(admitted)await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock()})
+    if(admitted)await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock(),requireExisting:requireExistingJournal})
     const bundle=join(root,epgRecoveryPath(group))
     const receipt=await validateEpgRecoveryDirectory(bundle,group)
     const started=clock()
@@ -109,7 +109,7 @@ async function runSection({group,bucket,expectedSha256,stationIds,maxTasks,execu
     ensure(plan.mode!=='blocked','EPG_HANDOFF_ADMISSION_BLOCKED')
     // Admission follows successful restore and local planning, but precedes every
     // external adapter call. Recheck the pointer after acquiring the journal.
-    const admission=admitted?await beginPipelineExecution({bucket,group,inputSha256:pointer.sha256,now:clock()}):null
+    const admission=admitted?await beginPipelineExecution({bucket,group,inputSha256:pointer.sha256,now:clock(),requireExisting:requireExistingJournal}):null
     if(admission)await assertCheckpointPointerUnchanged({bucket,group,pointer})
     const finish=async(result,verifiedPointer)=>{
       if(!admission)return result

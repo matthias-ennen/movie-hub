@@ -929,6 +929,24 @@ describe('first live Waipu pilot admission (offline transport)',()=>{
     expect(calls).toHaveLength(22)
     expect((await downloadCheckpoint({root:f.root,group:'waipu',bucket:f.bucket,apply:false})).sha256).toBe(f.production.sha256)
   })
+  it('continues a settled Waipu archive with 120 new tasks and no loss',async()=>{
+    const f=await seed(),calls=[]
+    const request=async(input)=>{
+      const u=new URL(input);calls.push(u.pathname)
+      const value=u.pathname==='/station-config'?WAIPU_MOVIE_HUB_STATIONS.map(x=>({id:x.id,displayName:x.websiteName||x.id})):
+        u.pathname==='/api/grid/info'?{slots:['00','04','08','12','16','20'],slotDurationHours:4,timezone:'UTC'}:[]
+      return new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}})
+    }
+    const options={bucket:f.bucket,workflow,clock:()=>f.now,sleep:async()=>{},request}
+    const first=await runWaipuRecoveryPilot({...options,expectedSha256:f.saved.sha256})
+    calls.length=0
+    const next=await runEpgRecoveryContinuation({...options,source:'waipu',expectedSha256:first.sha256,clock:()=>f.now+60000})
+    expect(next).toMatchObject({kind:'moviehub-ap00-waipu-continuation',passed:true,executionSettled:true,maxTasks:120,requestLimit:150,
+      progress:{added:120,lost:0,pending:19012},transport:{sourceRequests:122},productionDataWrites:0,publicationAuthorized:false})
+    expect(calls).toHaveLength(122)
+    await expect(runEpgRecoveryContinuation({...options,source:'waipu',expectedSha256:first.sha256})).rejects.toThrow('snapshot changed')
+    expect(calls).toHaveLength(122)
+  },20000)
   it('refuses changed production reference or a late UTC start before any HTTP',async()=>{
     const f=await seed()
     let calls=0
@@ -943,7 +961,7 @@ describe('first live Waipu pilot admission (offline transport)',()=>{
 })
 
 
-import {runJoynRecoveryPilot} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
+import {runJoynRecoveryPilot,runEpgRecoveryContinuation} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
 describe('first live Joyn pilot admission (offline transport)',()=>{
   async function seed(){
     const root=await workspace(),bucket=fakeBucket()
@@ -976,6 +994,20 @@ describe('first live Joyn pilot admission (offline transport)',()=>{
     expect(calls.filter(x=>x==='LiveChannelsAndEPG')).toHaveLength(1)
     expect((await downloadCheckpoint({root:f.root,group:'joyn',bucket:f.bucket,apply:false})).sha256).toBe(f.production.sha256)
   })
+  it('continues settled Joyn data and rejects a missing journal without HTTP',async()=>{
+    const f=await seed(),calls=[]
+    const options={bucket:f.bucket,clock:()=>f.now,sleep:async()=>{},request:fixture(calls)}
+    const first=await runJoynRecoveryPilot({...options,expectedSha256:f.saved.sha256})
+    calls.length=0
+    const next=await runEpgRecoveryContinuation({...options,source:'joyn',expectedSha256:first.sha256,clock:()=>f.now+60000})
+    expect(next).toMatchObject({kind:'moviehub-ap00-joyn-continuation',passed:true,executionSettled:true,maxTasks:6,requestLimit:120,
+      progress:{added:6,lost:0,pending:46},productionDataWrites:0,publicationAuthorized:false})
+    expect(calls.filter(x=>x==='EpgEventsV2Enrichment')).toHaveLength(6)
+    calls.length=0
+    f.bucket.objects.delete('pipeline-execution/v1/epg-joyn-recovery/journal.json')
+    await expect(runEpgRecoveryContinuation({...options,source:'joyn',expectedSha256:next.sha256,clock:()=>f.now+120000})).rejects.toThrow('PIPELINE_EXECUTION_HISTORY_REQUIRED')
+    expect(calls).toHaveLength(0)
+  },20000)
   it('refuses current inventory drift before EPG HTTP and retains original archive',async()=>{
     const f=await seed(),calls=[]
     await expect(runJoynRecoveryPilot({bucket:f.bucket,expectedSha256:f.saved.sha256,clock:()=>f.now,sleep:async()=>{},request:fixture(calls,['a','c'])})).rejects.toThrow('EPG_HANDOFF_ADAPTER_INCOMPLETE')

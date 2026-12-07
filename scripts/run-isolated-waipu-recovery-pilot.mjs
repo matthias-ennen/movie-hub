@@ -3,7 +3,8 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {fileURLToPath,pathToFileURL} from 'node:url'
-import {downloadCheckpoint} from './durable-data-checkpoint.mjs'
+import {downloadCheckpoint,assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
+import {assertPipelineExecutionAvailable} from './pipeline-execution-admission.mjs'
 import {epgRecoveryPath,validateEpgRecoveryDirectory} from './epg-recovery-bundle.mjs'
 import {runOriginalEpgRecoverySection} from './epg-recovery-adapters.mjs'
 import {WAIPU_MOVIE_HUB_STATION_IDS} from './waipu-station-order.mjs'
@@ -23,22 +24,23 @@ export function verifyWaipuApproval(workflow){
     /^        run: npm run waipu:sync -- --live --stage=228$/m.test(matching[0]),'EPG_PILOT_STAGE_UNVERIFIED')
   return 228
 }
-export async function runEpgRecoveryPilot({source,bucket,expectedSha256,workflow,request,clock=Date.now,sleep}={}){
+async function runEpgRecovery({source,bucket,expectedSha256,workflow,request,clock=Date.now,sleep,continuation=false}={}){
   ensure(['waipu','joyn'].includes(source)&&shaOK(expectedSha256)&&typeof request==='function','EPG_PILOT_OPTIONS_INVALID')
   const waipu=source==='waipu',group='epg-'+source+'-recovery'
   const approvedWaipuStage=waipu?verifyWaipuApproval(workflow):undefined
-  const expectedTasks=waipu?19152:56,maxTasks=waipu?20:4,requestLimit=waipu?150:120
+  const expectedTasks=waipu?19152:56,maxTasks=continuation?(waipu?120:6):(waipu?20:4),requestLimit=waipu?150:120
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-pilot-'))
   try{
-    await downloadCheckpoint({root,group,bucket,requirePresent:true,expectedSha256})
+    const input=await downloadCheckpoint({root,group,bucket,requirePresent:true,expectedSha256})
+    if(continuation)await assertPipelineExecutionAvailable({bucket,group,inputSha256:input.sha256,now:clock(),requireExisting:true})
     const directory=join(root,epgRecoveryPath(group))
     const receipt=await validateEpgRecoveryDirectory(directory,group)
     const seed=await json(join(directory,'state/checkpoint.json'))
     const p=seed.recoverySeed
     ensure(receipt.scope.days===14&&receipt.scope.source===source&&receipt.scope.stage===(waipu?228:null)&&
       (!waipu||JSON.stringify(receipt.scope.stationIds)===JSON.stringify([...WAIPU_MOVIE_HUB_STATION_IDS].sort()))&&
-      receipt.counts.missing===expectedTasks&&receipt.counts.expected===expectedTasks&&
-      Object.keys(waipu?seed.slots:seed.windows).length===0&&p?.kind==='moviehub-epg-cold-seed'&&p.version===1&&
+      receipt.counts.expected===expectedTasks&&
+      (continuation?Object.keys(waipu?seed.slots:seed.windows).length>0:receipt.counts.missing===expectedTasks&&Object.keys(waipu?seed.slots:seed.windows).length===0)&&p?.kind==='moviehub-epg-cold-seed'&&p.version===1&&
       p.sourceRequests===0&&p.liveAdmission===false&&shaOK(p.referenceSha256),'EPG_PILOT_SEED_INVALID')
     const reference=await downloadCheckpoint({root,group:source,bucket,requirePresent:true,expectedSha256:p.referenceSha256})
     const historical=join(root,'artifacts',source+'-sync')
@@ -62,28 +64,38 @@ export async function runEpgRecoveryPilot({source,bucket,expectedSha256,workflow
       ensure(Math.floor(clock()/DAY)===utcDay&&DAY-clock()%DAY>60000,'EPG_PILOT_UTC_BOUNDARY')
       return request(input,init)
     }
+    // A source reference verified before the section cannot silently be
+    // replaced while the runner is preparing the local workspace. The workflow
+    // also holds the shared production concurrency group.
+    await assertCheckpointPointerUnchanged({bucket,group:source,pointer:reference})
+    await assertCheckpointPointerUnchanged({bucket,group,pointer:input})
     const result=await runOriginalEpgRecoverySection({group,bucket,expectedSha256,stationIds:receipt.scope.stationIds,
-      maxTasks,requestLimit,approvedWaipuStage,request:guardedRequest,clock,sleep})
+      maxTasks,requestLimit,approvedWaipuStage,request:guardedRequest,clock,sleep,requireExistingJournal:continuation})
     ensure(result.executionSettled===true&&result.publicationAuthorized===false,'EPG_PILOT_RESULT_INVALID')
-    return {kind:'moviehub-ap00-'+source+'-first-pilot',version:1,...result,productionReferenceSha256:reference.sha256,
+    return {kind:'moviehub-ap00-'+source+(continuation?'-continuation':'-first-pilot'),version:1,...result,productionReferenceSha256:reference.sha256,
       productionDataWrites:0,expectedTasks,requestLimit,maxTasks}
   }finally{await rm(root,{recursive:true,force:true})}
 }
+export const runEpgRecoveryPilot=options=>runEpgRecovery({...options,continuation:false})
+export const runEpgRecoveryContinuation=options=>runEpgRecovery({...options,continuation:true})
 export const runWaipuRecoveryPilot=options=>runEpgRecoveryPilot({...options,source:'waipu'})
 export const runJoynRecoveryPilot=options=>runEpgRecoveryPilot({...options,source:'joyn'})
 async function main(){
   const source=process.argv[2]||'waipu'
   ensure(['waipu','joyn'].includes(source),'EPG_PILOT_OPTIONS_INVALID')
-  ensure(process.env.GITHUB_REF==='refs/heads/main'&&(source==='waipu'?process.env.ISOLATED_WAIPU_PILOT:process.env.ISOLATED_JOYN_PILOT)==='true'&&
+  const continuation=process.argv[3]==='continue'
+  ensure(process.argv.length<4||continuation,'EPG_PILOT_OPTIONS_INVALID')
+  ensure(process.env.GITHUB_REF==='refs/heads/main'&&(continuation?process.env.ISOLATED_EPG_CONTINUATION:source==='waipu'?process.env.ISOLATED_WAIPU_PILOT:process.env.ISOLATED_JOYN_PILOT)==='true'&&
     process.env.DATA_CHECKPOINT_ENABLED==='true'&&process.env.DATA_CHECKPOINT_BUCKET==='movie-hub-62459-nightly-checkpoints','EPG_PILOT_NOT_AUTHORIZED')
   const workflow=await readFile(new URL('../.github/workflows/deploy-firebase.yml',import.meta.url),'utf8')
   const [{applicationDefault,initializeApp,deleteApp},{getStorage}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/storage')])
   const app=initializeApp({credential:applicationDefault(),projectId:'movie-hub-62459'},'isolated-'+source+'-pilot')
   try{
-    const result=await runEpgRecoveryPilot({source,bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),
+    const run=continuation?runEpgRecoveryContinuation:runEpgRecoveryPilot
+    const result=await run({source,bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),
       expectedSha256:process.env.EPG_PILOT_EXPECTED_SHA256,workflow,request:fetch})
     console.log(JSON.stringify(result))
-    if(!result.passed||result.status==='no-work')process.exitCode=1
+    if(!result.passed||(!continuation&&result.status==='no-work'))process.exitCode=1
   }finally{await deleteApp(app)}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
