@@ -152,3 +152,20 @@ The successful acquisition proves actual cache pairs, not complete airtime cover
 ## First Joyn acquisition pilot
 
 Reuse the existing first-pilot admission function with Joyn-specific historical inventory validation, exact empty seed SHA, unchanged production reference SHA, reference age and both circuits. The original source guard and bounded HTTP adapter verify the current station inventory before EPG acquisition. At most four selected six-hour roots, 120 total HTTP starts (including authentication and discovery), 30-minute shared-concurrency workflow, explicit main-only marker and no automatic repeat. Two additional offline integration cases cover acquisition and current inventory drift; drift before EPG calls leaves the journal active for review and the old archive intact. No live trigger in this PR. No production data writes, budget changes or publication. First actual Joyn result and rolling continuation architecture remain to be verified.
+
+
+## First real Joyn acquisition receipt — 2026-12-07
+
+Main `ee6d7c8d0ca373e92354b87f1dcaae41a0d945e7`, run 47885550572 / job 146861545004, success at 18:01:48 UTC. Four selected, four added, zero refreshed/lost, 52 pending out of 56; 51 actual HTTP starts including discovery/auth/inventory and EPG calls, no transport stop. One private checkpoint write with exact SHA readback and settled execution journal. Zero production data writes; no publication. Main CI 47885550242, APK 47885550244 and Deploy Firebase 47885550562 green.
+
+- Archive SHA-256: `ce4b4f4301277d1f3bc7dc03869d099063dfd0f43188b9a612b8f370c6929aff`
+- Rolling scope SHA-256: `e30e17c729c00b1dcea270962ba8d346e302b89114d7ce6684e84491ec78faa3`
+- Production reference SHA-256: `a68a4373ca72909b6d933dc21fc7fcbf732e6ee576b2f86fe6203f7144aaee59`
+
+Repeated nonfatal PassThrough listener warnings remain. Both sources now have actual private cache payloads verified end-to-end. Counts are as of each individual test completion, not a simultaneous current freshness or coverage assertion.
+
+## Efficient admitted handoff
+
+The admitted handoff previously downloaded and fully verified each input archive twice (before admission and in the inner section), and each successful output archive twice (before returning and before settlement). The common internal path now performs one fully verified restore and one fully verified final readback; it checks exact pointer generation, object, SHA, size and savedAt after journal admission before executing and again before settlement. Same-byte pointer replacement is still a conflict. Local inventory/scope/circuit planning precedes opening the active journal; blocked/invalid local state does not create an unnecessary active execution. Unknown failures after admission still leave active state, no automatic takeover. Circuit-only stop retains its exact verified archive readback. The non-admitted offline helper remains separate; no caller-provided verified-pointer/admission bypass. Three regression cases prove the two archive downloads, pre-admission rejection and pointer generation race. The first-pilot outer reference verification is not removed by this change. Listener warning cause not yet proven, and no warning suppression.
+
+Next: reusable bounded continuation for nonempty verified archives with original provenance, source circuits, current station membership and rolling TTL. Measure real archive sizes/timing; select larger sections consistent with existing approved production ceilings (Waipu 5000 and Joyn 500 in the existing production workflow), explicitly separate acquisition/HTTP budgets and allow for split-window overhead. These are existing production configuration values, not newly authorized isolated-run limits. The isolated pilot caps remain 150/120; any revised continuation limits require explicit review before live invocation. Avoid hundreds of per-section workflow/PR triggers, reuse verified production reference in a bounded job and persist each validated section safely. No publication or schedule/permission/production budget changes in this PR. Full 14-day coverage and integrated reference still outstanding.
