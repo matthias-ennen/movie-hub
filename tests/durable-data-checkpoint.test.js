@@ -588,6 +588,29 @@ describe('shared isolated EPG handoff section',()=>{
     expect(second.progress.added).toBe(7)
     expect(second.progress.refreshed).toBe(1)
   })
+  it('retains historical Joyn payloads across rollover and rejects unplanned historical edits or loss',async()=>{
+    const {fixture,bucket,saved}=await seed('joyn')
+    const firstNow=epgNow+60000
+    const options={group:fixture.group,bucket,stationIds:fixture.scope.stationIds,maxTasks:8}
+    const first=await runEpgRecoverySection({...options,expectedSha256:saved.sha256,clock:()=>firstNow,execute:x=>addWindow(x,firstNow)})
+    const tomorrow=Date.parse('2026-12-07T01:00:00Z')
+    const historical=expectedEpgRecoveryTasks(fixture.scope,epgNow)[0]
+    const next={...options,expectedSha256:first.sha256,clock:()=>tomorrow}
+    await expect(runEpgRecoverySection({...next,execute:async x=>{
+      await addWindow(x,tomorrow)
+      return addWindow({...x,selected:[historical]},tomorrow)
+    }})).rejects.toThrow('EPG_HANDOFF_UNPLANNED_CHANGE')
+    await expect(runEpgRecoverySection({...next,execute:async x=>{
+      await addWindow(x,tomorrow)
+      const doc=JSON.parse(await readFile(join(x.directory,'checkpoint.json')))
+      delete doc.windows[historical]
+      await put(x.directory,'checkpoint.json',doc)
+      return {status:'paused-budget'}
+    }})).rejects.toThrow('EPG_HANDOFF_HISTORICAL_LOSS')
+    expect((await downloadCheckpoint({root:fixture.root,group:fixture.group,bucket,apply:false,expectedSha256:first.sha256})).sha256).toBe(first.sha256)
+    const second=await runEpgRecoverySection({...next,execute:x=>addWindow(x,tomorrow)})
+    expect(second.progress).toMatchObject({added:7,refreshed:1,lost:0})
+  })
   it('rejects no progress, unplanned tasks, lost current records and inventory drift without publishing a pointer',async()=>{
     const {fixture,bucket,saved}=await seed('joyn')
     const now=epgNow+60000
