@@ -56,7 +56,8 @@ async function persistCircuitStop({root,bundle,receipt,group,bucket,pointer,scop
 }
 
 // This compares independently observed cache bytes, not adapter counters.
-// Historical outside-scope tasks may expire; never drop a current valid pair.
+// Isolated recovery does not prune historical cache pairs. Expired pairs do
+// not count as current acquisition, but their payload and receipt must survive.
 export function verifyEpgHandoffProgress(before,after,selected,startedAt){
   ensure(before.scopeSha256===after.scopeSha256&&same(before.expectedKeys,after.expectedKeys),'EPG_HANDOFF_SCOPE_CHANGED')
   ensure(before.counts.invalid===0&&after.counts.invalid===0&&after.counts.missingReferenced===0,'EPG_HANDOFF_INVALID_PAIRS')
@@ -81,9 +82,16 @@ export function verifyEpgHandoffProgress(before,after,selected,startedAt){
       if(current.state==='satisfied')added++
     }
   }
-  // Reject a new task outside this section's scope, even if it is not counted.
-  const known=new Set(before.observations.map(x=>x.key))
-  ensure(after.observations.every(x=>expected.has(x.key)||known.has(x.key)),'EPG_HANDOFF_UNPLANNED_CHANGE')
+  // Outside-scope pairs are not selected for acquisition. Their TTL state
+  // may change over time, but their actual bytes and receipt time may not.
+  const historicalBefore=new Map(before.observations.filter(x=>!expected.has(x.key)).map(x=>[x.key,x]))
+  const historicalAfter=new Map(after.observations.filter(x=>!expected.has(x.key)).map(x=>[x.key,x]))
+  for(const [key,old] of historicalBefore){
+    const current=historicalAfter.get(key)
+    ensure(current,'EPG_HANDOFF_HISTORICAL_LOSS')
+    ensure(current.payloadSha256===old.payloadSha256&&current.checkedAt===old.checkedAt,'EPG_HANDOFF_UNPLANNED_CHANGE')
+  }
+  ensure([...historicalAfter.keys()].every(key=>historicalBefore.has(key)),'EPG_HANDOFF_UNPLANNED_CHANGE')
   ensure(added+refreshed>0,'EPG_HANDOFF_NO_PROGRESS')
   return {added,refreshed,lost:0,pending:after.counts.missing+after.counts.due,
     acquisitionComplete:after.counts.missing===0&&after.counts.due===0}
