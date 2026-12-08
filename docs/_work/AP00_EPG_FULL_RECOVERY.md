@@ -228,3 +228,25 @@ At the subsequent status check, only the first manual dispatch was visible at th
 ## Historical integrity across rolling scope
 
 The previous handoff compared current in-scope pairs, and rejected new outside-scope pairs, but did not explicitly reject modifications/deletions of previously observed historical pairs. The isolated adapters deliberately do not prune historical data. Enforce unchanged payload SHA and receipt timestamp and retained existence for every observed historical pair, while allowing its freshness state to change. Historical records still do not count toward current acquisition. A regression case rolls the real scope forward, attempts a validly formed unplanned historical overwrite and deletion alongside planned progress, verifies refusal without changing the archive pointer, then performs an unchanged successful continuation. Any future historical retention/pruning policy must be separately reviewed and explicitly authorized; no implicit deletion in this work package. No source requests or production changes in this PR.
+
+
+## Waipu 14-day acquisition completed — 2026-12-08
+
+Four explicitly manually dispatched bounded bulk sections completed within the same UTC day. Original adapters, 228 curated stations, 14 days, six four-hour slots per station/day. Per-run hard cap 5000 actual HTTP starts, pacing 400ms + up to 75ms jitter, no automatic retry/repeat, 45-minute acquisition deadline within 90-minute job. Source circuits and private CAS + exact archive readback and settled journal verified at every section.
+
+| Run / job | Finished UTC | Added | Refreshed | Current satisfied | Pending | Actual HTTP | Elapsed |
+|---|---|---:|---:|---:|---:|---:|---|
+| 48047054671 / 147410813927 | 11:50:24 | 4998 | 0 | 4998 | 14154 | 5000 | 39m18s |
+| 48069084171 / 147486796433 | 14:05:14 | 4998 | 0 | 9768 | 9384 | 5000 | 42m28s |
+| 48104118129 / 147611064401 | 17:04:55 | 4998 | 0 | 14538 | 4614 | 5000 | 43m05s |
+| 48118739034 / 147663223151 | 18:08:00 | 4158 | 456 | 19152 | 0 | 4160 | 37m54s |
+
+Total 19152 newly acquired in-scope pairs, 456 refreshed, 19160 actual HTTP starts, four private CAS writes + readbacks, zero lost in-scope pairs, zero transport stops. The historical-integrity guard from #997 was active on sections 3–4. All four passed and settled. Initial outside-scope historical 140 pairs are not credited toward current acquisition. Production reference SHA unchanged. No production data writes or publication in these jobs.
+
+- Final archive SHA-256: `49e0a2d28465abaeb2815715723b67bb13a0023763e50fbaa47e891c9df0371a`
+- Final rolling scope SHA-256: `3c02054b13bfad42c1618e9268e49acc468b39b7c2a3e64da204c6b3d47950a0`
+- Final run on main `dd79631493dbfa6b5d16bc730c6796b5cb919fec` (#997); main CI 48103888412 / APK 48103888370 / Deploy Firebase 48103888358 passed. #997 PR tests 3169/3169 app, 432/432 test files, 37/37 email, browser.
+
+Final receipt `acquisitionComplete:true`, pending 0. This establishes full byte-verified acquisition and freshness of the rolling task scope at completion, not programme coverage or publication authorization. Do not repeat Waipu bulk merely to keep the test snapshot current. Retain the completed archive as reference evidence. Repeated nonfatal PassThrough listener warnings remain an open technical point; actual long-run storage/validation succeeded, but cause not yet diagnosed.
+
+Next: explicit Joyn bulk dispatch of the existing verified private pilot SHA `ce4b4f4301277d1f3bc7dc03869d099063dfd0f43188b9a612b8f370c6929aff` (main, joyn, bulk). One section only, max 56 selected six-hour roots / 500 total HTTP including discovery/auth/inventory, actual scope and journal/circuits rechecked. Recursive splits and TTL may require further explicitly reviewed continuation; completion not assumed. No automatic repeat or budget increases. Then validate substantive station/day programme coverage on the acquired archives and integrated reference run under existing publication gates. AP00 remains open until integrated evidence and explicit interim acceptance.
