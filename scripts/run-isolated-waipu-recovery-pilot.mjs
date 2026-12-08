@@ -32,6 +32,10 @@ async function runEpgRecovery({source,bucket,expectedSha256,workflow,request,clo
   const waipu=source==='waipu',group='epg-'+source+'-recovery'
   const approvedWaipuStage=waipu?verifyWaipuApproval(workflow):undefined
   const mode=bulk?'bulk':continuation?'continuation':'pilot'
+  // Includes preflight time: reserve the remainder of the 90-minute job for
+  // archive creation, upload, readback and journal settlement.
+  const startedAt=clock()
+  const stopAt=bulk&&!planOnly?startedAt+45*60000:undefined
   const policy=resolveEpgExecutionPolicy({source,mode,workflow})
   const expectedTasks=waipu?19152:56,{maxTasks,requestLimit,timeoutMinutes}=policy
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-pilot-'))
@@ -72,6 +76,7 @@ async function runEpgRecovery({source,bucket,expectedSha256,workflow,request,clo
     }
     // Guard the actual UTC day and the explicitly bounded job duration.
     ensure(plan.utcBoundaryAllowsStart,'EPG_PILOT_UTC_BOUNDARY')
+    ensure(stopAt===undefined||clock()<stopAt,'EPG_BULK_PREFLIGHT_TIME_EXHAUSTED')
     const utcDay=Math.floor(now/DAY)
     const guardedRequest=async(input,init)=>{
       ensure(Math.floor(clock()/DAY)===utcDay&&DAY-clock()%DAY>60000,'EPG_PILOT_UTC_BOUNDARY')
@@ -83,10 +88,10 @@ async function runEpgRecovery({source,bucket,expectedSha256,workflow,request,clo
     await assertCheckpointPointerUnchanged({bucket,group:source,pointer:reference})
     await assertCheckpointPointerUnchanged({bucket,group,pointer:input})
     const result=await runOriginalEpgRecoverySection({group,bucket,expectedSha256,stationIds:receipt.scope.stationIds,
-      maxTasks,requestLimit,approvedWaipuStage,request:guardedRequest,clock,sleep,requireExistingJournal:continuation,mode,workflow})
+      maxTasks,requestLimit,approvedWaipuStage,request:guardedRequest,clock,sleep,requireExistingJournal:continuation,mode,workflow,stopAt})
     ensure(result.executionSettled===true&&result.publicationAuthorized===false,'EPG_PILOT_RESULT_INVALID')
     return {kind:'moviehub-ap00-'+source+(bulk?'-bulk-continuation':continuation?'-continuation':'-first-pilot'),version:1,...result,productionReferenceSha256:reference.sha256,
-      productionDataWrites:0,expectedTasks,requestLimit,maxTasks,plan}
+      productionDataWrites:0,expectedTasks,requestLimit,maxTasks,plan,...(stopAt===undefined?{}:{acquisitionStopAt:new Date(stopAt).toISOString(),elapsedMs:clock()-startedAt})}
   }finally{await rm(root,{recursive:true,force:true})}
 }
 export const runEpgRecoveryPilot=options=>runEpgRecovery({...options,continuation:false,bulk:false,planOnly:false})
