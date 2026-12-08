@@ -806,6 +806,22 @@ describe('original adapter integrated private EPG continuation',()=>{
     expect(calls.filter(x=>x.host==='auth.joyn.de')).toHaveLength(1)
     expect(calls.filter(x=>x.operation==='LiveChannelsAndEPG')).toHaveLength(1)
   })
+  it('preserves completed Joyn roots when guard retries consume the EPG request budget',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    const base=joynRequest(calls)
+    let epgCalls=0
+    const request=async(input,init)=>{
+      const original=await base(input,init)
+      if(new URL(input).searchParams.get('operationName')==='EpgEventsV2Enrichment'&&[2,3,5].includes(++epgCalls))return new Response('',{status:500})
+      return original
+    }
+    const result=await runOriginalEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:4,clock:()=>epgNow+60000,requestLimit:40,request,sleep:async()=>{}})
+    expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:2,lost:0},transport:{sourceRequests:calls.length,stopReason:null}})
+    expect(epgCalls).toBe(5)
+  })
   it('retains the original Joyn source guard 403 circuit through the admitted handoff',async()=>{
     const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
     await f.stage()
@@ -947,6 +963,24 @@ describe('first live Waipu pilot admission (offline transport)',()=>{
     await expect(runEpgRecoveryContinuation({...options,source:'waipu',expectedSha256:first.sha256})).rejects.toThrow('snapshot changed')
     expect(calls).toHaveLength(122)
   },20000)
+  it('read-only bulk plan verifies rolling actual payload counts after midnight without source or storage writes',async()=>{
+    const f=await seed(),calls=[]
+    const request=async(input)=>{
+      const u=new URL(input);calls.push(u.pathname)
+      const value=u.pathname==='/station-config'?WAIPU_MOVIE_HUB_STATIONS.map(x=>({id:x.id,displayName:x.websiteName||x.id})):
+        u.pathname==='/api/grid/info'?{slots:['00','04','08','12','16','20'],slotDurationHours:4,timezone:'UTC'}:[]
+      return new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}})
+    }
+    const first=await runWaipuRecoveryPilot({bucket:f.bucket,workflow,expectedSha256:f.saved.sha256,clock:()=>f.now,sleep:async()=>{},request})
+    const before=[...f.bucket.objects].map(([key,value])=>[key,value.toString('base64')])
+    calls.length=0
+    const plan=await planEpgBulkContinuation({source:'waipu',bucket:f.bucket,workflow:bulkProductionWorkflow,expectedSha256:first.sha256,
+      clock:()=>f.now+86400000,request})
+    expect(plan).toMatchObject({passed:true,source:'waipu',mode:'bulk',expected:19152,satisfied:0,due:0,missing:19152,
+      outsideScope:20,minimumSections:4,maxTasks:4998,requestLimit:5000,sourceRequests:0,checkpointWrites:0,productionDataWrites:0})
+    expect(calls).toHaveLength(0)
+    expect([...f.bucket.objects].map(([key,value])=>[key,value.toString('base64')])).toEqual(before)
+  },20000)
   it('refuses changed production reference or a late UTC start before any HTTP',async()=>{
     const f=await seed()
     let calls=0
@@ -961,7 +995,7 @@ describe('first live Waipu pilot admission (offline transport)',()=>{
 })
 
 
-import {runJoynRecoveryPilot,runEpgRecoveryContinuation} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
+import {runJoynRecoveryPilot,runEpgRecoveryContinuation,planEpgBulkContinuation} from '../scripts/run-isolated-waipu-recovery-pilot.mjs'
 describe('first live Joyn pilot admission (offline transport)',()=>{
   async function seed(){
     const root=await workspace(),bucket=fakeBucket()
@@ -1076,5 +1110,31 @@ describe('efficient admitted EPG handoff',()=>{
       maxTasks:1,clock:()=>epgNow,execute:()=>{executed++;return {status:'complete'}}})).rejects.toThrow('Checkpoint pointer changed after verified restore')
     expect(executed).toBe(0)
     expect(JSON.parse(bucket.objects.get('pipeline-execution/v1/epg-joyn-recovery/journal.json').toString()).state).toBe('active')
+  })
+})
+
+
+import {resolveEpgExecutionPolicy,reviewEpgExecutionPlan} from '../scripts/epg-execution-policy.mjs'
+const bulkProductionWorkflow="      - name: Refresh curated 228-station Waipu grid\n        env:\n          WAIPU_SYNC_LIVE: '1'\n          WAIPU_SYNC_APPROVED_STAGE: '228'\n          WAIPU_SYNC_REQUEST_BUDGET: '5000'\n          WAIPU_SYNC_PACE_MS: '400'\n          WAIPU_SYNC_JITTER_MS: '75'\n        run: npm run waipu:sync -- --live --stage=228\n      - name: Build independent Joyn live catalog\n        env:\n          JOYN_EPG_REQUEST_BUDGET: '500'\n        run: npm run joyn:catalog\n"
+describe('explicit EPG bulk capacity policy',()=>{
+  it('keeps pilot ceilings and only accepts the reviewed production envelope for bulk',()=>{
+    expect(resolveEpgExecutionPolicy({source:'waipu',mode:'pilot'})).toMatchObject({requestLimit:150,maxTasks:20,timeoutMinutes:30})
+    expect(resolveEpgExecutionPolicy({source:'joyn'})).toMatchObject({requestLimit:120,maxTasks:6,timeoutMinutes:30})
+    for(const [source,requestLimit,maxTasks] of [['waipu',5000,4998],['joyn',500,56]]){
+      expect(resolveEpgExecutionPolicy({source,mode:'bulk',workflow:bulkProductionWorkflow})).toMatchObject({requestLimit,maxTasks,timeoutMinutes:90,publicationAuthorized:false})
+      expect(()=>resolveEpgExecutionPolicy({source,mode:'bulk',workflow:''})).toThrow('EPG_BULK_PRODUCTION_STEP_UNVERIFIED')
+    }
+    for(const workflow of [bulkProductionWorkflow.replace("WAIPU_SYNC_REQUEST_BUDGET: '5000'","WAIPU_SYNC_REQUEST_BUDGET: '5001'"),bulkProductionWorkflow.replace("WAIPU_SYNC_PACE_MS: '400'","WAIPU_SYNC_PACE_MS: '1'")])
+      expect(()=>resolveEpgExecutionPolicy({source:'waipu',mode:'bulk',workflow})).toThrow('EPG_BULK_PRODUCTION_CONFIG_UNVERIFIED')
+    expect(()=>createEpgSectionTransport({source:'waipu',limit:151,request:async()=>{}})).toThrow('EPG_TRANSPORT_OPTIONS_INVALID')
+    expect(()=>createEpgSectionTransport({source:'waipu',limit:5001,mode:'bulk',workflow:bulkProductionWorkflow,request:async()=>{}})).toThrow('EPG_TRANSPORT_OPTIONS_INVALID')
+    expect(createEpgSectionTransport({source:'waipu',limit:5000,mode:'bulk',workflow:bulkProductionWorkflow,request:async()=>{}}).count()).toBe(0)
+  })
+  it('reports conservative lower-bound section count, includes due tasks, rejects invalid pairs and flags UTC boundary',()=>{
+    const policy=resolveEpgExecutionPolicy({source:'waipu',mode:'bulk',workflow:bulkProductionWorkflow})
+    const counts={expected:19152,satisfied:140,due:20,missing:18992,outsideScope:120,missingReferenced:0,invalid:0}
+    const result=reviewEpgExecutionPlan({policy,counts,now:Date.parse('2026-12-08T23:00:00Z')})
+    expect(result).toMatchObject({pending:19012,minimumSections:4,selectedUpperBound:4998,utcBoundaryAllowsStart:false,estimateOnly:true,publicationAuthorized:false})
+    expect(()=>reviewEpgExecutionPlan({policy,counts:{...counts,invalid:1},now:Date.now()})).toThrow('EPG_EXECUTION_COUNTS_INVALID')
   })
 })

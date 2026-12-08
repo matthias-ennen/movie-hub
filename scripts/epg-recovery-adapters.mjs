@@ -8,12 +8,14 @@ import {JoynSourceGuard} from './joyn-source-guard.mjs'
 import {loadJoynEpg,requestJoynEpgWindow} from './joyn-adapter-diagnostic.mjs'
 import {syncJoynEpg} from './joyn-epg-sync.mjs'
 import {runAdmittedEpgRecoverySection} from './epg-recovery-handoff.mjs'
+import {resolveEpgExecutionPolicy} from './epg-execution-policy.mjs'
 
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
-// Keep initial integrated tests at the already proven isolated pilot ceilings.
-const caps={waipu:150,joyn:120}
-export function createEpgSectionTransport({source,limit,request}){
-  ensure(Object.hasOwn(caps,source)&&Number.isSafeInteger(limit)&&limit>0&&limit<=caps[source]&&typeof request==='function','EPG_TRANSPORT_OPTIONS_INVALID')
+// Default cap stays at the proven pilot limit. The bulk profile rechecks
+// the exact production configuration rather than accepting arbitrary caps.
+const ceiling=(source,mode,workflow)=>resolveEpgExecutionPolicy({source,mode,workflow}).requestLimit
+export function createEpgSectionTransport({source,limit,request,mode='continuation',workflow}){
+  ensure(['waipu','joyn'].includes(source)&&Number.isSafeInteger(limit)&&limit>0&&limit<=ceiling(source,mode,workflow)&&typeof request==='function','EPG_TRANSPORT_OPTIONS_INVALID')
   let calls=0,stopped=null
   return {count:()=>calls,stopped:()=>stopped,fetch:async(input,init={})=>{
     if(stopped)throw Error(stopped)
@@ -36,8 +38,8 @@ export function createEpgSectionTransport({source,limit,request}){
     return response
   }}
 }
-export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep,approvedWaipuStage}){
-  const transport=createEpgSectionTransport({source:scope.source,limit:requestLimit,request})
+export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep,approvedWaipuStage,mode='continuation',workflow}){
+  const transport=createEpgSectionTransport({source:scope.source,limit:requestLimit,request,mode,workflow})
   const section={keys:selected,stationIds:scope.stationIds,start:scope.start}
   if(scope.source==='waipu'){
     const result=await runWaipuSync({stage:scope.stage,horizonDays:scope.days,approvedStage:approvedWaipuStage,
@@ -73,12 +75,12 @@ export async function executeOriginalEpgSection({directory,scope,selected,reques
     return {status:'failed',sourceRequests:transport.count(),stopReason:transport.stopped()}
   }
 }
-export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,approvedWaipuStage,...options}={}){
+export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,approvedWaipuStage,mode='continuation',workflow,...options}={}){
   const source=options.group==='epg-waipu-recovery'?'waipu':options.group==='epg-joyn-recovery'?'joyn':null
-  ensure(source&&typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>=(source==='joyn'?40:1)&&requestLimit<=caps[source],'EPG_TRANSPORT_OPTIONS_INVALID')
+  ensure(source&&typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>=(source==='joyn'?40:1)&&requestLimit<=ceiling(source,mode,workflow),'EPG_TRANSPORT_OPTIONS_INVALID')
   let transportReceipt=null
   const result=await runAdmittedEpgRecoverySection({...options,execute:async input=>{
-    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,approvedWaipuStage,clock:options.clock})
+    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,approvedWaipuStage,mode,workflow,clock:options.clock})
     return transportReceipt
   }})
   return {...result,transport:transportReceipt}
