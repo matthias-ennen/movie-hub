@@ -1200,3 +1200,42 @@ describe('explicit EPG bulk capacity policy',()=>{
     expect(()=>reviewEpgExecutionPlan({policy,counts:{...counts,invalid:1},now:Date.now()})).toThrow('EPG_EXECUTION_COUNTS_INVALID')
   })
 })
+
+
+import {unionProgrammeDuration,inspectArchivedProgrammeCoverage} from '../scripts/epg-programme-coverage.mjs'
+describe('historical programme coverage from actual archived bytes',()=>{
+  it('clips overlaps and duplicate intervals without double counting, including edge gaps',()=>{
+    expect(unionProgrammeDuration([[0,25],[20,35],[20,35],[50,70],[90,110]],10,100)).toEqual({coveredMs:55,gapMs:35,gaps:2,maxGapMs:20})
+    expect(unionProgrammeDuration([],10,100)).toEqual({coveredMs:0,gapMs:90,gaps:1,maxGapMs:90})
+    expect(()=>unionProgrammeDuration([[20,10]],0,100)).toThrow('EPG_COVERAGE_INTERVAL_INVALID')
+  })
+  it.each(['waipu','joyn'])('rejects incomplete %s acquisition even when its existing bytes are valid',async source=>{
+    const f=await epgFixture(source)
+    await f.stage()
+    await expect(inspectArchivedProgrammeCoverage({directory:join(f.root,epgRecoveryPath(f.group)),group:f.group})).rejects.toThrow('EPG_COVERAGE_ACQUISITION_INCOMPLETE')
+  })
+  it.each(['waipu','joyn'])('distinguishes fully acquired %s scope from sparse programme coverage',async source=>{
+    const f=await epgFixture(source),keys=expectedEpgRecoveryTasks(f.scope,epgNow),start=Date.parse(f.scope.start),stop=start+7200000
+    const doc=JSON.parse(await readFile(join(f.sourceDirectory,'checkpoint.json')))
+    const cache=new WaipuEpgCache({root:join(f.sourceDirectory,'cache'),now:()=>epgNow})
+    for(const [i,key] of keys.entries()){
+      if(source==='waipu'){
+        const [stationId,slotStart]=key.split('|'),immutable=Date.parse(slotStart)+14400000<=epgNow
+        const value=i===0?Array.from({length:2},()=>({id:'programme',title:'Fixture',startTime:new Date(start).toISOString(),stopTime:new Date(stop).toISOString()})):[]
+        await cache.write('grid',key,{value},{immutable})
+        doc.slots[key]={stationId,slotStart,lastCheckedAt:epgAt,immutable,programCount:value.length}
+      }else{
+        const [from,to]=key.split('_').map(Number)
+        const items=i===0?Array.from({length:2},()=>({livestream:{id:'a'},program:{id:'programme',title:'Fixture'},start:start/1000,end:stop/1000})):[]
+        await put(f.sourceDirectory,'cache/'+key+'.json',{from,to,fetchedAt:epgAt,items})
+        doc.windows[key]={fetchedAt:epgAt,count:items.length,inventory:'["a","b"]'}
+      }
+    }
+    await put(f.sourceDirectory,'checkpoint.json',doc)
+    await f.stage()
+    const result=await inspectArchivedProgrammeCoverage({directory:join(f.root,epgRecoveryPath(f.group)),group:f.group})
+    expect(result).toMatchObject({acquiredTasks:keys.length,emptyTasks:keys.length-1,rawProgrammeRows:2,
+      coveredMs:7200000,emptyStationDays:f.scope.stationIds.length*3-1,partialStationDays:1,fullStationDays:0,
+      stationsWithoutProgrammes:f.scope.stationIds.length-1,historicalDiagnostic:true,publicationAuthorized:false})
+  })
+})
