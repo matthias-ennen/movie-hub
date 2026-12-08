@@ -38,9 +38,9 @@ export function createEpgSectionTransport({source,limit,request,mode='continuati
     return response
   }}
 }
-export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep,approvedWaipuStage,mode='continuation',workflow}){
+export async function executeOriginalEpgSection({directory,scope,selected,request,requestLimit,clock=Date.now,sleep,approvedWaipuStage,mode='continuation',workflow,stopAt}){
   const transport=createEpgSectionTransport({source:scope.source,limit:requestLimit,request,mode,workflow})
-  const section={keys:selected,stationIds:scope.stationIds,start:scope.start}
+  const section={keys:selected,stationIds:scope.stationIds,start:scope.start,...(stopAt===undefined?{}:{stopAt})}
   if(scope.source==='waipu'){
     const result=await runWaipuSync({stage:scope.stage,horizonDays:scope.days,approvedStage:approvedWaipuStage,
       requestBudget:requestLimit,paceMs:400,jitterMs:75,maxRetries:0,now:clock,...(sleep?{sleep}:{}),
@@ -50,7 +50,7 @@ export async function executeOriginalEpgSection({directory,scope,selected,reques
       schemaObserver:{report:()=>null},recoveryFirst:true,recoverySection:section})
     ensure(result.metrics.requestsStarted===transport.count(),'EPG_TRANSPORT_COUNT_MISMATCH')
     return {status:transport.stopped()?'failed':result.status==='section_complete'?'complete':result.status==='paused_request_budget'?'paused-budget':'failed',
-      sourceRequests:transport.count(),stopReason:transport.stopped()}
+      sourceRequests:transport.count(),stopReason:transport.stopped(),...(result.pauseReason?{pauseReason:result.pauseReason}:{})}
   }
   // Existing Joyn source guard owns authentication, retries and circuit persistence.
   // Reserve room for auth/inventory and discovery; outer cap still counts all starts.
@@ -63,24 +63,24 @@ export async function executeOriginalEpgSection({directory,scope,selected,reques
     const loaded=await loadJoynEpg(guard.fetch,{maxAttempts:1})
     ensure(!transport.stopped(),'EPG_TRANSPORT_STOPPED')
     const result=await syncJoynEpg({streams:loaded.data.liveStreams,directory,now:clock(),
-      horizon:{start:scope.start,endExclusive:scope.endExclusive},isolatedTest:true,recoverySection:section,
+      horizon:{start:scope.start,endExclusive:scope.endExclusive},isolatedTest:true,recoverySection:section,recoveryClock:clock,
       maxRequests:epgBudget,paceMs:350,...(sleep?{sleepImpl:sleep}:{}),
       requestWindow:(from,to)=>requestJoynEpgWindow({fetchImpl:guard.fetch,token:loaded.token,apiKey:loaded.apiKey,from,to})})
     ensure(!transport.stopped(),'EPG_TRANSPORT_STOPPED')
     const status=result.status.status==='section_complete'?'complete':result.status.status==='paused_request_budget'?'paused-budget':'failed'
     await guard.finish(status)
-    return {status,sourceRequests:transport.count(),stopReason:transport.stopped()}
+    return {status,sourceRequests:transport.count(),stopReason:transport.stopped(),...(result.status.pauseReason?{pauseReason:result.status.pauseReason}:{})}
   }catch(error){
     await guard.finish('failed',error)
     return {status:'failed',sourceRequests:transport.count(),stopReason:transport.stopped()}
   }
 }
-export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,approvedWaipuStage,mode='continuation',workflow,...options}={}){
+export async function runOriginalEpgRecoverySection({request,requestLimit,sleep,approvedWaipuStage,mode='continuation',workflow,stopAt,...options}={}){
   const source=options.group==='epg-waipu-recovery'?'waipu':options.group==='epg-joyn-recovery'?'joyn':null
   ensure(source&&typeof request==='function'&&Number.isSafeInteger(requestLimit)&&requestLimit>=(source==='joyn'?40:1)&&requestLimit<=ceiling(source,mode,workflow),'EPG_TRANSPORT_OPTIONS_INVALID')
   let transportReceipt=null
   const result=await runAdmittedEpgRecoverySection({...options,execute:async input=>{
-    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,approvedWaipuStage,mode,workflow,clock:options.clock})
+    transportReceipt=await executeOriginalEpgSection({...input,request,requestLimit,sleep,approvedWaipuStage,mode,workflow,stopAt,clock:options.clock})
     return transportReceipt
   }})
   return {...result,transport:transportReceipt}
