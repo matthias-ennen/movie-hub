@@ -822,6 +822,24 @@ describe('original adapter integrated private EPG continuation',()=>{
     expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:2,lost:0},transport:{sourceRequests:calls.length,stopReason:null}})
     expect(epgCalls).toBe(5)
   })
+  it('settles completed Joyn roots at a time limit and discards a capped unfinished root',async()=>{
+    const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
+    await f.stage()
+    const saved=await uploadCheckpoint({root:f.root,group:f.group,bucket,expectedGeneration:'0'})
+    let now=epgNow+60000,epgCalls=0
+    const stopAt=now+120000,base=joynRequest(calls)
+    const result=await runOriginalEpgRecoverySection({group:f.group,bucket,expectedSha256:saved.sha256,stationIds:f.scope.stationIds,
+      maxTasks:3,clock:()=>now,stopAt,requestLimit:40,sleep:async()=>{},request:async(input,init)=>{
+        const original=await base(input,init)
+        if(new URL(input).searchParams.get('operationName')==='EpgEventsV2Enrichment'&&++epgCalls===2){
+          now=stopAt
+          return response({data:{epgEventsV2:{items:Array.from({length:1000},()=>({livestream:{id:'outside'}}))}}})
+        }
+        return original
+      }})
+    expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:1,lost:0},transport:{pauseReason:'time-budget',stopReason:null}})
+    expect(epgCalls).toBe(2)
+  })
   it('retains the original Joyn source guard 403 circuit through the admitted handoff',async()=>{
     const f=await epgFixture('joyn'),bucket=fakeBucket(),calls=[]
     await f.stage()
@@ -850,6 +868,27 @@ describe('original adapter integrated private EPG continuation',()=>{
       }})
     expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:2,lost:0},transport:{sourceRequests:4,stopReason:null}})
     expect(calls).toHaveLength(4)
+  })
+  it('settles a Waipu time-budget pause between complete cache pairs',async()=>{
+    const root=await workspace(),sourceDirectory=join(root,'input'),group='epg-waipu-recovery',bucket=fakeBucket(),calls=[]
+    const stations=WAIPU_OFFICIAL_FIRST_100_STATIONS.slice(0,7).map(x=>({id:x.id,displayName:x.websiteName||x.name||x.id}))
+    const scope=createEpgRecoveryScope({source:'waipu',days:3,createdAt:epgAt,stationIds:stations.map(x=>x.id),stage:7})
+    await put(sourceDirectory,'checkpoint.json',{kind:'waipu-sync-checkpoint',schemaVersion:1,updatedAt:epgAt,circuit:epgCircuit,slots:{},
+      stableRunsByStage:{7:0,20:0,50:0,100:0,228:0},stableRunDatesByStage:{7:[],20:[],50:[],100:[],228:[]}})
+    await stageEpgRecovery({sourceDirectory,checkpointRoot:root,group,scope,now:epgNow})
+    const saved=await uploadCheckpoint({root,group,bucket,expectedGeneration:'0'})
+    let now=epgNow+60000
+    const stopAt=now+120000
+    const result=await runOriginalEpgRecoverySection({group,bucket,expectedSha256:saved.sha256,stationIds:scope.stationIds,maxTasks:3,
+      clock:()=>now,stopAt,requestLimit:150,sleep:async()=>{},request:async(input)=>{
+        const u=new URL(input);calls.push(u.pathname)
+        if(u.pathname==='/station-config')return response(stations)
+        if(u.pathname==='/api/grid/info')return response({slots:['00','04','08','12','16','20'],slotDurationHours:4,timezone:'UTC'})
+        now=stopAt
+        return response([])
+      }})
+    expect(result).toMatchObject({passed:true,status:'paused-budget',executionSettled:true,progress:{added:1,lost:0},transport:{sourceRequests:3,pauseReason:'time-budget',stopReason:null}})
+    expect(calls).toHaveLength(3)
   })
   it('blocks forbidden destinations, redirects and excess transport starts independent of adapter counters',async()=>{
     const calls=[]

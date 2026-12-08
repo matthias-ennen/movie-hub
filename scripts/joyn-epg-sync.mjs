@@ -68,7 +68,7 @@ export async function syncJoynEpg({
   streams, requestWindow, directory, now = Date.now(),
   horizon = joynImportHorizon(now), maxRequests = 500,
   isolatedTest = false, recoverySection = undefined,
-  responseLimit = 1000, minimumWindowMs = 60000,
+  responseLimit = 1000, minimumWindowMs = 60000, recoveryClock = Date.now,
   paceMs = 250, sleepImpl = sleep, onProgress = null,
 } = {}) {
   const start = Date.parse(horizon.start)
@@ -85,6 +85,7 @@ export async function syncJoynEpg({
   const inventory = JSON.stringify([...stationIds].sort())
   const roots=Array.from({length:days*4},(_,i)=>{const from=start+i*6*HOUR;return from+'_'+Math.min(end,from+6*HOUR)})
   if(recoverySection!==undefined&&(!recoverySection||isolatedTest!==true||start%DAY!==0||horizon.start!==joynImportHorizon(now,days).start||stationIds.size!==streams.length||!Array.isArray(recoverySection.stationIds)||JSON.stringify([...recoverySection.stationIds].sort())!==inventory||!Array.isArray(recoverySection.keys)||!recoverySection.keys.length||new Set(recoverySection.keys).size!==recoverySection.keys.length||!recoverySection.keys.every(key=>roots.includes(key))))throw Error('JOYN_RECOVERY_SECTION_INVALID')
+  if(recoverySection?.stopAt!==undefined&&(!Number.isSafeInteger(recoverySection.stopAt)||typeof recoveryClock!=='function'||recoverySection.stopAt<=recoveryClock()))throw Error('JOYN_RECOVERY_DEADLINE_INVALID')
   const selectedRoots=recoverySection?recoverySection.keys:roots
   const metrics = { requestsStarted: 0, retries: 0, splitWindows: 0, windowsProcessed: 0, cacheHits: 0 }
   const allItems = []
@@ -92,6 +93,9 @@ export async function syncJoynEpg({
   async function fetchWindow(from, to) {
     let items
     for (let attempt = 0; attempt < 4; attempt += 1) {
+      if(recoverySection?.stopAt!==undefined&&recoveryClock()>=recoverySection.stopAt){
+        throw Object.assign(Error('Joyn recovery acquisition deadline reached.'),{code:'JOYN_EPG_TIME_BUDGET'})
+      }
       if (metrics.requestsStarted >= maxRequests) {
         const error = new Error('Joyn EPG request budget reached; checkpoint saved for the next run.')
         error.code = 'JOYN_EPG_REQUEST_BUDGET'; throw error
@@ -170,8 +174,8 @@ export async function syncJoynEpg({
     await writeJoynJson(resolve(directory, 'status.json'), status)
     return { streams: converted, items: allItems, status }
   } catch (error) {
-    if(recoverySection&&(error.code==='JOYN_EPG_REQUEST_BUDGET'||(error.code==='JOYN_SOURCE_REQUEST_BUDGET'&&error.operation==='epg'))){
-      const status={schemaVersion:1,kind:'joyn-sync-status',status:'paused_request_budget',generatedAt:new Date(now).toISOString(),horizon,metrics}
+    if(recoverySection&&(error.code==='JOYN_EPG_TIME_BUDGET'||error.code==='JOYN_EPG_REQUEST_BUDGET'||(error.code==='JOYN_SOURCE_REQUEST_BUDGET'&&error.operation==='epg'))){
+      const status={schemaVersion:1,kind:'joyn-sync-status',status:'paused_request_budget',generatedAt:new Date(now).toISOString(),horizon,metrics,pauseReason:error.code==='JOYN_EPG_TIME_BUDGET'?'time-budget':'request-budget'}
       await writeJoynJson(resolve(directory,'status.json'),status)
       return {status}
     }
