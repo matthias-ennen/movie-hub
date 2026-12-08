@@ -1,0 +1,46 @@
+name: Isolated EPG archived programme coverage (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/isolated-epg-coverage.yml
+permissions:
+  contents: read
+env:
+  DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+  DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+jobs:
+  coverage:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-epg-coverage-once]'))) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Require existing private checkpoint bucket
+        run: |
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test "$DATA_CHECKPOINT_BUCKET" = movie-hub-62459-nightly-checkpoints
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Validate exact completed archives and compute historical programme coverage
+        env:
+          ISOLATED_EPG_COVERAGE: 'true'
+          WAIPU_COVERAGE_SHA256: '49e0a2d28465abaeb2815715723b67bb13a0023763e50fbaa47e891c9df0371a'
+          JOYN_COVERAGE_SHA256: '25a91bda5654adc904791e2600ad40109eb6b35471f510e432db94fda371185d'
+        run: node scripts/run-isolated-epg-coverage.mjs
