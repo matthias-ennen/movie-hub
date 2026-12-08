@@ -170,7 +170,7 @@ export async function syncJoynEpg({
     await writeJoynJson(resolve(directory, 'status.json'), status)
     return { streams: converted, items: allItems, status }
   } catch (error) {
-    if(recoverySection&&error.code==='JOYN_EPG_REQUEST_BUDGET'){
+    if(recoverySection&&(error.code==='JOYN_EPG_REQUEST_BUDGET'||(error.code==='JOYN_SOURCE_REQUEST_BUDGET'&&error.operation==='epg'))){
       const status={schemaVersion:1,kind:'joyn-sync-status',status:'paused_request_budget',generatedAt:new Date(now).toISOString(),horizon,metrics}
       await writeJoynJson(resolve(directory,'status.json'),status)
       return {status}
