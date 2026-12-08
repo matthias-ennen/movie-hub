@@ -358,6 +358,7 @@ export async function runWaipuSync(options = {}) {
   const runStartedAt = now()
   const section=options.recoverySection
   if(section!==undefined&&(!section||options.resetCircuit===true||!Array.isArray(section.keys)||!section.keys.length||new Set(section.keys).size!==section.keys.length||!Array.isArray(section.stationIds)||new Set(section.stationIds).size!==section.stationIds.length||section.stationIds.length!==(options.stage??7)||section.start!==new Date(runStartedAt).toISOString().slice(0,10)+'T00:00:00.000Z'))throw Error('WAIPU_RECOVERY_SECTION_INVALID')
+  if(section?.stopAt!==undefined&&(!Number.isSafeInteger(section.stopAt)||section.stopAt<=runStartedAt))throw Error('WAIPU_RECOVERY_DEADLINE_INVALID')
   const generatedAt = new Date(runStartedAt).toISOString()
   const stage = options.stage ?? 7
   const requestBudget = integerOption(options.requestBudget, DEFAULT_REQUEST_BUDGET, { min: 1, max: 10_000 })
@@ -479,6 +480,11 @@ export async function runWaipuSync(options = {}) {
       metrics.slotsPlanned = tasks.length
 
       for (let taskIndex = 0; taskIndex < tasks.length; taskIndex += 1) {
+        if(section?.stopAt!==undefined&&now()>=section.stopAt){
+          status.status='paused_request_budget'
+          status.pauseReason='time-budget'
+          break
+        }
         const task = tasks[taskIndex]
         try {
           const result = await cache.getGrid(controlledClient, task.station.id, task.slot)
