@@ -1,0 +1,70 @@
+name: Isolated EPG bulk planning and continuation (private only)
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Isolated EPG source
+        type: choice
+        options: [waipu, joyn]
+        required: true
+      expected_sha256:
+        description: Exact SHA-256 from the previous verified settled section
+        type: string
+        required: true
+      operation:
+        description: Read-only plan or explicitly approved bounded live execution
+        type: choice
+        options: [plan-bulk, bulk]
+        default: plan-bulk
+        required: true
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/isolated-epg-bulk.yml
+permissions:
+  contents: read
+env:
+  DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+  DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+jobs:
+  bulk:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[isolated-waipu-bulk-plan-once]'))) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Require existing private checkpoint bucket
+        run: |
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test "$DATA_CHECKPOINT_BUCKET" = movie-hub-62459-nightly-checkpoints
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Plan or execute one bounded section
+        env:
+          BULK_SOURCE: ${{ github.event_name == 'workflow_dispatch' && inputs.source || 'waipu' }}
+          EPG_PILOT_EXPECTED_SHA256: ${{ github.event_name == 'workflow_dispatch' && inputs.expected_sha256 || '055f7b34083db349df3d1f259b7a7c97f9021dce31240d2aeb1795890055cfa7' }}
+          BULK_OPERATION: ${{ github.event_name == 'workflow_dispatch' && inputs.operation || 'plan-bulk' }}
+        run: |
+          test "$BULK_SOURCE" = waipu || test "$BULK_SOURCE" = joyn
+          [[ "$EPG_PILOT_EXPECTED_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          case "$BULK_OPERATION" in
+            plan-bulk) export ISOLATED_EPG_BULK_PLAN=true ;;
+            bulk) test "$GITHUB_EVENT_NAME" = workflow_dispatch; export ISOLATED_EPG_BULK_EXECUTION=true ;;
+            *) exit 1 ;;
+          esac
+          node scripts/run-isolated-waipu-recovery-pilot.mjs "$BULK_SOURCE" "$BULK_OPERATION"
