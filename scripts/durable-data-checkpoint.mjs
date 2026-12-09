@@ -316,6 +316,52 @@ export async function uploadCheckpoint({ root, group, bucket, expectedGeneration
   }
 }
 
+// Explicit rollback only: verify the original immutable archive, preserve its
+// original timestamp and refuse to overwrite any intervening pointer change.
+// No archive deletion or automatic rollback on an ambiguous storage failure.
+export async function restoreCheckpointPointer({ bucket, group, originalPointer, expectedCurrent }) {
+  paths(group)
+  const { pointerGeneration: originalGeneration, ...original } = originalPointer ?? {}
+  if (!validGeneration(originalGeneration) || originalGeneration === '0' ||
+      original.group !== group || original.version !== 1 ||
+      typeof original.object !== 'string' || !original.object.startsWith(`${prefix}/${group}/`) ||
+      !/^[a-f0-9-]+\.tar\.gz$/.test(original.object.slice(`${prefix}/${group}/`.length)) ||
+      !/^[a-f0-9]{64}$/.test(original.sha256) ||
+      !Number.isSafeInteger(original.size) || original.size <= 0 || original.size > 2_000_000_000 ||
+      typeof original.savedAt !== 'string' || !Number.isFinite(Date.parse(original.savedAt)))
+    throw new Error('Invalid rollback checkpoint identity.')
+  const current = await assertCheckpointPointerUnchanged({ bucket, group, pointer: expectedCurrent })
+  if (current.object === original.object || current.pointerGeneration === originalGeneration)
+    throw new Error('Rollback requires a distinct original checkpoint.')
+  const directory = await mkdtemp(join(tmpdir(), 'movie-hub-rollback-'))
+  let staging
+  try {
+    const [metadata] = await bucket.file(original.object).getMetadata()
+    const generation = String(metadata?.generation ?? '')
+    if (!validGeneration(generation) || generation === '0') throw new Error('Invalid rollback archive generation.')
+    const archive = join(directory, 'original.tar.gz')
+    await bucket.file(original.object, { generation }).download({ destination: archive })
+    if ((await stat(archive)).size !== original.size) throw new Error('Rollback archive size mismatch.')
+    staging = await inspectArchive({ archive, sha256: original.sha256, group })
+    // Reject even an object generation change after validation.
+    const [confirmed] = await bucket.file(original.object).getMetadata()
+    if (String(confirmed?.generation ?? '') !== generation) throw new Error('Rollback archive changed after verification.')
+    await assertCheckpointPointerUnchanged({ bucket, group, pointer: current })
+    await bucket.file(pointerPath(group)).save(JSON.stringify(original), {
+      resumable: false, contentType: 'application/json',
+      preconditionOpts: { ifGenerationMatch: Number(current.pointerGeneration) },
+    })
+    const restored = await readPointer(bucket, group)
+    if (!restored || restored.pointerGeneration === current.pointerGeneration ||
+        restored.object !== original.object || restored.sha256 !== original.sha256 ||
+        restored.size !== original.size || restored.savedAt !== original.savedAt)
+      throw new Error('Rollback pointer readback uncertain; review required.')
+    return restored
+  } finally {
+    await Promise.all([directory, staging].filter(Boolean).map(path => rm(path, { recursive: true, force: true })))
+  }
+}
+
 export async function downloadCheckpoint({ root, group, bucket, apply = true, requirePresent = false, expectedSha256 = null }) {
   const pointer = await readPointer(bucket, group)
   if (!pointer) {

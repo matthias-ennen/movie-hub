@@ -8,6 +8,7 @@ import {
   downloadCheckpoint,
   makeArchive,
   uploadCheckpoint,
+  restoreCheckpointPointer,
   validateArchiveListing,
 } from '../scripts/durable-data-checkpoint.mjs'
 
@@ -72,6 +73,55 @@ afterEach(async () => {
 })
 
 describe('durable checkpoint', () => {
+  async function rollbackFixture() {
+    const root = await workspace(), bucket = fakeBucket()
+    const oldState = { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } }
+    const nextState = { kind: 'tmdb-change-state', version: 1, pending: { movie: [2] } }
+    await put(root, 'artifacts/tmdb-data/state.json', oldState)
+    await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
+    const originalPointer = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    await put(root, 'artifacts/tmdb-data/state.json', nextState)
+    await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: originalPointer.pointerGeneration, verifyRemote: true })
+    const expectedCurrent = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    return { root, bucket, originalPointer, expectedCurrent, oldState, nextState }
+  }
+
+  it('restores a verified original pointer without changing its timestamp or deleting either archive', async () => {
+    const {root, bucket, originalPointer, expectedCurrent, oldState} = await rollbackFixture()
+    const restored = await restoreCheckpointPointer({bucket, group: 'tmdb', originalPointer, expectedCurrent})
+    expect(restored).toMatchObject({object:originalPointer.object,sha256:originalPointer.sha256,savedAt:originalPointer.savedAt,size:originalPointer.size})
+    expect(restored.pointerGeneration).not.toBe(expectedCurrent.pointerGeneration)
+    expect(bucket.objects.has(originalPointer.object)).toBe(true)
+    expect(bucket.objects.has(expectedCurrent.object)).toBe(true)
+    await downloadCheckpoint({root, group: 'tmdb', bucket})
+    expect(JSON.parse(await readFile(join(root,'artifacts/tmdb-data/state.json')))).toEqual(oldState)
+  })
+
+  it('refuses rollback when the original archive has changed', async () => {
+    const {root, bucket, originalPointer, expectedCurrent, nextState} = await rollbackFixture()
+    const bytes = Buffer.from(bucket.objects.get(originalPointer.object))
+    bytes[0] ^= 0xff
+    bucket.objects.set(originalPointer.object,bytes)
+    await expect(restoreCheckpointPointer({bucket, group:'tmdb', originalPointer, expectedCurrent})).rejects.toThrow('checksum mismatch')
+    const actual = await downloadCheckpoint({root,group:'tmdb',bucket})
+    expect(actual).toEqual(expectedCurrent)
+    expect(JSON.parse(await readFile(join(root,'artifacts/tmdb-data/state.json')))).toEqual(nextState)
+  })
+
+  it('refuses a stale expected pointer instead of overwriting newer work', async () => {
+    const {root, bucket, originalPointer, expectedCurrent} = await rollbackFixture()
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[3]}})
+    const newest = await uploadCheckpoint({root,group:'tmdb',bucket,expectedGeneration:expectedCurrent.pointerGeneration})
+    await expect(restoreCheckpointPointer({bucket,group:'tmdb',originalPointer,expectedCurrent})).rejects.toThrow('Checkpoint pointer changed')
+    expect((await downloadCheckpoint({root,group:'tmdb',bucket})).sha256).toBe(newest.sha256)
+  })
+
+  it('rejects a wrong source and retains the current pointer', async () => {
+    const {root,bucket,originalPointer,expectedCurrent} = await rollbackFixture()
+    await expect(restoreCheckpointPointer({bucket,group:'tmdb',originalPointer:{...originalPointer,group:'joyn'},expectedCurrent})).rejects.toThrow('Invalid rollback checkpoint identity')
+    expect(await downloadCheckpoint({root,group:'tmdb',bucket})).toEqual(expectedCurrent)
+  })
+
   it('verifies remote staged bytes before switching the existing pointer', async () => {
     const root = await workspace(), bucket = fakeBucket()
     await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } })
