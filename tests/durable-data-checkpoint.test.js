@@ -1264,3 +1264,29 @@ describe('production reference readiness without promotion or source calls',()=>
     expect(bucket.objects.size).toBe(0)
   })
 })
+
+
+import {planVerifiedEpgReuse} from '../scripts/run-verified-epg-reuse-plan.mjs'
+describe('verified EPG reuse projection',()=>{
+  const keys=['keep','refresh','add','stale','conflict','older']
+  const old='2026-12-08T00:00:00.000Z',fresh='2026-12-09T00:00:00.000Z'
+  const row=(key,state,checkedAt=old,sha='a')=>({key,state,checkedAt,payloadSha256:sha.repeat(64)})
+  function report(observations){
+    const current=observations.filter(x=>keys.includes(x.key))
+    return {scopeSha256:'scope',expectedKeys:keys,observations,counts:{expected:keys.length,
+      satisfied:current.filter(x=>x.state==='satisfied').length,due:current.filter(x=>x.state==='due').length,
+      missing:keys.length-current.length,outsideScope:observations.length-current.length,invalid:0,missingReferenced:0}}
+  }
+  it('retains valid production, uses only newer eligible pairs, excludes stale and historical rows',()=>{
+    const production=report([row('keep','satisfied'),row('refresh','due'),row('conflict','due'),row('older','due',fresh),row('history','satisfied')])
+    const isolated=report([row('keep','satisfied',fresh),row('refresh','satisfied',fresh),row('add','satisfied',fresh),row('stale','due'),row('conflict','satisfied',old,'b'),row('older','satisfied'),row('other-history','satisfied')])
+    expect(planVerifiedEpgReuse({production,isolated})).toMatchObject({added:1,refreshed:1,retained:1,olderOrEqual:2,conflicts:1,pending:3,
+      counts:{satisfied:3,due:2,missing:1,outsideScope:1},selected:[{key:'refresh',action:'refresh'},{key:'add',action:'add'}],publicationAuthorized:false})
+  })
+  it('refuses mismatched scope, invalid cache and inconsistent counts',()=>{
+    const production=report([]),isolated=report([])
+    expect(()=>planVerifiedEpgReuse({production,isolated:{...isolated,scopeSha256:'different'}})).toThrow('REUSE_SCOPE_MISMATCH')
+    expect(()=>planVerifiedEpgReuse({production,isolated:{...isolated,counts:{...isolated.counts,invalid:1}}})).toThrow('REUSE_CACHE_INVALID')
+    expect(()=>planVerifiedEpgReuse({production,isolated:{...isolated,counts:{...isolated.counts,missing:0}}})).toThrow('REUSE_COUNTS_INVALID')
+  })
+})
