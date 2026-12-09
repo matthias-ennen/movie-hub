@@ -322,6 +322,72 @@ export async function uploadCheckpoint({ root, group, bucket, expectedGeneration
   }
 }
 
+// Stage an already verified local candidate without changing the discoverable
+// checkpoint. The returned receipt identifies the exact remote generation.
+function validateStagedIdentity(group, pointer) {
+  paths(group)
+  if (pointer?.version !== 1 || pointer.group !== group ||
+      typeof pointer.object !== 'string' || !pointer.object.startsWith(`${prefix}/${group}/`) ||
+      !/^[a-f0-9-]+\.tar\.gz$/.test(pointer.object.slice(`${prefix}/${group}/`.length)) ||
+      !/^[a-f0-9]{64}$/.test(pointer.sha256) ||
+      !Number.isSafeInteger(pointer.size) || pointer.size <= 0 || pointer.size > 2_000_000_000 ||
+      typeof pointer.savedAt !== 'string' || !Number.isFinite(Date.parse(pointer.savedAt)))
+    throw new Error('Invalid staged checkpoint identity.')
+  return {version:1,group,object:pointer.object,sha256:pointer.sha256,size:pointer.size,savedAt:pointer.savedAt}
+}
+async function verifyStagedObject({bucket,group,pointer,objectGeneration,validateContents=false}) {
+  const identity=validateStagedIdentity(group,pointer)
+  if (!validGeneration(objectGeneration) || objectGeneration === '0') throw new Error('Invalid staged checkpoint generation.')
+  const [before]=await bucket.file(identity.object).getMetadata()
+  if (String(before?.generation??'')!==objectGeneration) throw new Error('Staged checkpoint generation changed.')
+  const directory=await mkdtemp(join(tmpdir(),'moviehub-stage-readback-'))
+  let extracted
+  try {
+    const archive=join(directory,'staged.tar.gz')
+    await bucket.file(identity.object,{generation:objectGeneration}).download({destination:archive})
+    if ((await stat(archive)).size!==identity.size || await hashFile(archive)!==identity.sha256)
+      throw new Error('Staged checkpoint readback mismatch; pointer not changed.')
+    if (validateContents) extracted=await inspectArchive({archive,sha256:identity.sha256,group})
+    const [after]=await bucket.file(identity.object).getMetadata()
+    if (String(after?.generation??'')!==objectGeneration) throw new Error('Staged checkpoint generation changed.')
+    return identity
+  } finally {
+    await Promise.all([directory,extracted].filter(Boolean).map(path=>rm(path,{recursive:true,force:true})))
+  }
+}
+export async function stageVerifiedCheckpoint({bucket,group,archive,sha256,size,now=Date.now()}) {
+  paths(group)
+  const pointer=validateStagedIdentity(group,{version:1,group,object:`${prefix}/${group}/${randomUUID()}.tar.gz`,sha256,size,savedAt:new Date(now).toISOString()})
+  if ((await stat(archive)).size!==size || await hashFile(archive)!==sha256) throw new Error('Local candidate identity mismatch.')
+  const extracted=await inspectArchive({archive,sha256,group})
+  await rm(extracted,{recursive:true,force:true})
+  await bucket.upload(archive,{destination:pointer.object,validation:'crc32c',preconditionOpts:{ifGenerationMatch:0}})
+  const [meta]=await bucket.file(pointer.object).getMetadata()
+  const objectGeneration=String(meta?.generation??'')
+  await verifyStagedObject({bucket,group,pointer,objectGeneration})
+  return {pointer,objectGeneration}
+}
+// The caller must own the durable promotion journal and production concurrency.
+// This primitive cannot by itself authorize a source run or publication.
+export async function switchStagedCheckpoint({bucket,group,staged,expectedCurrent}) {
+  const current=await assertCheckpointPointerUnchanged({bucket,group,pointer:expectedCurrent})
+  const pointer=await verifyStagedObject({bucket,group,pointer:staged?.pointer,objectGeneration:staged?.objectGeneration,validateContents:true})
+  if (pointer.object===current.object || pointer.sha256===current.sha256 ||
+      Date.parse(pointer.savedAt)<Date.parse(current.savedAt))
+    throw new Error('Staged checkpoint must be a distinct newer candidate.')
+  await assertCheckpointPointerUnchanged({bucket,group,pointer:current})
+  const [meta]=await bucket.file(pointer.object).getMetadata()
+  if (String(meta?.generation??'')!==staged.objectGeneration) throw new Error('Staged checkpoint generation changed.')
+  await bucket.file(pointerPath(group)).save(JSON.stringify(pointer),{
+    resumable:false,contentType:'application/json',preconditionOpts:{ifGenerationMatch:Number(current.pointerGeneration)}
+  })
+  const observed=await readPointer(bucket,group)
+  if (!observed || observed.pointerGeneration===current.pointerGeneration ||
+      JSON.stringify(validateStagedIdentity(group,observed))!==JSON.stringify(pointer))
+    throw new Error('Staged checkpoint pointer readback uncertain; review required.')
+  return observed
+}
+
 // Explicit rollback only: verify the original immutable archive, preserve its
 // original timestamp and refuse to overwrite any intervening pointer change.
 // No archive deletion or automatic rollback on an ambiguous storage failure.
