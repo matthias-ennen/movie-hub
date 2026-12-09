@@ -296,3 +296,26 @@ PR #1000 CI 48263522498 / APK 48263522468 passed (432 test files, 3177 app tests
 ## Verified EPG reuse projection
 
 Rather than reacquiring all overlapping data, compute read-only reuse of actual verified pairs from the exact complete isolated archives. Restore exact production and isolated SHA pointers into temporary workspace; verify historical receipt, seed provenance binds exact production archive and savedAt, both circuits clear, settled isolated journal, current historical inventory matches, real rolling scope and byte-level TTL validation. Keep eligible production records, select only currently eligible isolated pairs for missing or due production tasks; replacement requires newer receipt timestamp, same-time conflicts reported and not selected. No out-of-scope copying, no timestamp rewriting, no deletion. Recheck all pointers and journals before aggregate receipt. This is projection only: no copy into production and no mutation of any remote object. A later integration must explicitly preserve production circuit history, stability counters, non-EPG state, metadata, matcher and other source caches, verify candidate and rollback, and repeat admission at execution time. Original adapters must validate live inventory; no publication shortcut. Two offline tests cover selection and failure conditions. One-time marker `[verified-epg-reuse-plan-once]` triggers only read-only projection after CI. No changes to budgets, scheduling or IAM.
+
+
+## Verified EPG reuse projection result — 2026-12-09
+
+PR #1001 merged as `e9c8251617c4ed703bf06f1248ea11001610bec9`; PR CI 48308556923 / APK 48308556850 passed. Main CI 48318582813 / APK 48318582750 / Deploy Firebase 48318582962 passed. Read-only run 48318582733 / job 148354632767 completed with aggregate receipt at 14:04:17 UTC.
+
+| Metric | Waipu | Joyn |
+|---|---:|---:|
+| Eligible production pairs | 8664 | 0 |
+| Additional eligible pairs | 6840 | 20 |
+| Eligible replacements | 0 | 21 |
+| Projected eligible total | 15504 | 41 |
+| Due after reuse | 2280 | 11 |
+| Missing after reuse | 1368 | 4 |
+| Pending after reuse | 3648 | 15 |
+| Conflicts | 0 | 0 |
+| Minimum configured sections | 1 | 1 |
+
+Both circuits clear, no invalid or missing referenced pairs, exact production/isolated pointers and settled journals verified. Zero provider requests, checkpoint writes or production writes. These are timestamped projections, not present-day guarantees or authorization. Joyn recursive request costs remain unknown. Repeated nonfatal PassThrough listener warnings remain unresolved.
+
+## Disposable production candidate rehearsal
+
+Before permitting any production integration, independently reconstruct each candidate using a copy of the exact restored production group. Recompute the same selection at execution time, retain original checkpoint fields except selected slots/windows, copy only original isolated payload bytes with matching SHA and timestamps. Reject orphan collisions rather than overwrite unreferenced bytes. Preserve all original unrelated file bytes including matcher/detail/cache state, existing circuit and stability metadata; verify every retained observation and the projected aggregate counts. Build a local production-format archive and independently validate/extract it with the original archive reader, compare the complete file manifest against the expected manifest, and verify original restored production files remain unchanged. Exact remote pointers and isolated execution journals are rechecked by the outer diagnostic. Report aggregate candidate hash, size, verified pair count, and round-trip evidence only; delete local candidates on exit. No remote writes, source calls, publication, budget, schedule or IAM changes. No claim that a real candidate has passed until the main diagnostic finishes. Future actual integration must revalidate rolling scope, live inventory, admission, remote generation, original rollback and the complete integrated reference. The one-time marker `[epg-reuse-candidate-rehearsal-once]` triggers only this diagnostic. AP00 remains open.

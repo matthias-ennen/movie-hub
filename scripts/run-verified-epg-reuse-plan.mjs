@@ -11,6 +11,7 @@ import {inspectEpgCache} from './epg-cache-observation.mjs'
 import {deriveJoynSeedInventory} from './run-isolated-epg-seed.mjs'
 import {WAIPU_MOVIE_HUB_STATION_IDS} from './waipu-station-order.mjs'
 import {assessReferenceEpg} from './run-reference-readiness.mjs'
+import {rehearseEpgReuseCandidate} from './epg-reuse-candidate.mjs'
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
 const shaOK=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)
 const json=async path=>JSON.parse(await readFile(path,'utf8'))
@@ -56,7 +57,7 @@ export function planVerifiedEpgReuse({production,isolated}={}){
   return {selected,counts,added,refreshed,retained,olderOrEqual,conflicts,pending:counts.missing+counts.due,
     diagnosticOnly:true,publicationAuthorized:false}
 }
-export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=Date.now}={}){
+export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=Date.now,rehearse=false}={}){
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-reuse-plan-'))
   try{
     const reports=[],pointers=[]
@@ -86,18 +87,19 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
       const production=await inspectEpgCache({directory:prodDir,scope,now})
       const isolated=await inspectEpgCache({directory:testDir,scope,now})
       const plan=planVerifiedEpgReuse({production,isolated})
+      const candidate=rehearse?await rehearseEpgReuseCandidate({root,isolatedDirectory:testDir,scope,now,production,plan}):null
       const {selected,...summary}=plan
       reports.push({source,observedAt:new Date(now).toISOString(),scopeSha256:scope.scopeSha256,productionSha256:prodPointer.sha256,
-        isolatedSha256:testPointer.sha256,production:production.counts,isolated:isolated.counts,...summary,
+        isolatedSha256:testPointer.sha256,production:production.counts,isolated:isolated.counts,...summary,...(candidate?{candidate}:{}),
         projectedReadiness:assessReferenceEpg({source,counts:plan.counts,circuit:'clear',workflow})})
     }
     for(const {group,pointer} of pointers){
       await assertCheckpointPointerUnchanged({bucket,group,pointer})
       if(group.startsWith('epg-'))await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock(),requireExisting:true})
     }
-    return {kind:'moviehub-ap00-verified-epg-reuse-plan',version:1,reports,diagnosticOnly:true,
+    return {kind:rehearse?'moviehub-ap00-epg-reuse-candidate-rehearsal':'moviehub-ap00-verified-epg-reuse-plan',version:1,reports,diagnosticOnly:true,
       sourceRequests:0,checkpointWrites:0,productionDataWrites:0,publicationAuthorized:false,
-      note:'Projection only. No files copied into production; preserve original circuit, stability, matcher and other metadata. Actual reuse requires separate verified integration and admission.'}
+      note:rehearse?'Disposable candidate only; archive destroyed locally; no remote writes or publication. Fresh execution-time admission required.':'Projection only. No files copied into production; preserve original circuit, stability, matcher and other metadata. Actual reuse requires separate verified integration and admission.'}
   }finally{await rm(root,{recursive:true,force:true})}
 }
 async function main(){
@@ -106,7 +108,7 @@ async function main(){
   const workflow=await readFile(new URL('../.github/workflows/deploy-firebase.yml',import.meta.url),'utf8')
   const [{applicationDefault,initializeApp,deleteApp},{getStorage}]=await Promise.all([import('firebase-admin/app'),import('firebase-admin/storage')])
   const app=initializeApp({credential:applicationDefault(),projectId:'movie-hub-62459'},'epg-reuse-plan')
-  try{console.log(JSON.stringify(await runVerifiedEpgReusePlan({bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),workflow,
+  try{console.log(JSON.stringify(await runVerifiedEpgReusePlan({bucket:getStorage(app).bucket(process.env.DATA_CHECKPOINT_BUCKET),workflow,rehearse:process.env.VERIFIED_EPG_REUSE_REHEARSAL==='true',
     references:{
       waipu:{production:process.env.WAIPU_PRODUCTION_SHA256,isolated:process.env.WAIPU_ISOLATED_SHA256},
       joyn:{production:process.env.JOYN_PRODUCTION_SHA256,isolated:process.env.JOYN_ISOLATED_SHA256}
