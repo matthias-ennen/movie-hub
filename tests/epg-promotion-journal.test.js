@@ -32,7 +32,7 @@ function setup(){
     const original={version:1,group,object:'data-checkpoints/v1/'+group+'/a.tar.gz',sha256:'a'.repeat(64),size:100,savedAt:new Date(now-1000).toISOString()}
     const candidate={...original,object:'data-checkpoints/v1/'+group+'/b.tar.gz',sha256:'b'.repeat(64),savedAt:new Date(now).toISOString()}
     put(pointerPath(group),original)
-    plan[group]={original:{...original,pointerGeneration:objects.get(pointerPath(group)).generation},candidate}
+    plan[group]={original:{...original,pointerGeneration:objects.get(pointerPath(group)).generation},candidate,objectGeneration:'42'}
   }
   return {bucket,plan,put,objects}
 }
