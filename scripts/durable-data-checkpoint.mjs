@@ -277,7 +277,10 @@ export async function assertCheckpointPointerUnchanged({bucket,group,pointer}){
   return observed
 }
 
-export async function uploadCheckpoint({ root, group, bucket, expectedGeneration }) {
+// Opt-in for controlled recovery: prove the uploaded immutable bytes before
+// making them discoverable through the production pointer. Ordinary callers
+// keep their existing behavior until explicitly migrated.
+export async function uploadCheckpoint({ root, group, bucket, expectedGeneration, verifyRemote = false }) {
   if (!validGeneration(expectedGeneration)) throw new Error('Checkpoint upload requires the generation observed during restore (0 for confirmed initial creation).')
   const value = await makeArchive({ root, group })
   const object = `${prefix}/${group}/${randomUUID()}.tar.gz`
@@ -289,6 +292,15 @@ export async function uploadCheckpoint({ root, group, bucket, expectedGeneration
       validation: 'crc32c',
       preconditionOpts: { ifGenerationMatch: 0 },
     })
+    if (verifyRemote) {
+      const [metadata] = await bucket.file(object).getMetadata()
+      const generation = String(metadata?.generation ?? '')
+      if (!validGeneration(generation) || generation === '0') throw new Error('Invalid staged checkpoint generation.')
+      const readback = join(value.directory, 'remote-readback.tar.gz')
+      await bucket.file(object, { generation }).download({ destination: readback })
+      if ((await stat(readback)).size !== value.size || await hashFile(readback) !== value.sha256)
+        throw new Error('Staged checkpoint readback mismatch; pointer not changed.')
+    }
     const pointer = {
       version: 1, group, object, sha256: value.sha256,
       size: value.size, savedAt: new Date().toISOString(),
