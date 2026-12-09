@@ -28,7 +28,9 @@ function validatePlan(plan){
     const candidate=identity(plan?.[group]?.candidate,group)
     ensure(original.object!==candidate.object&&original.sha256!==candidate.sha256&&
       Date.parse(candidate.savedAt)>=Date.parse(original.savedAt),'EPG_PROMOTION_CANDIDATE_INVALID')
-    return [group,{original,candidate}]
+    const objectGeneration=plan[group].objectGeneration
+    ensure(genOK(objectGeneration),'EPG_PROMOTION_GENERATION_INVALID')
+    return [group,{original,candidate,objectGeneration}]
   }))
 }
 function validate(value){
@@ -65,6 +67,11 @@ async function commit(bucket,value,generation){
   ensure(observed&&same(observed.value,value),'EPG_PROMOTION_READBACK_MISMATCH')
   return observed
 }
+export async function assertEpgPromotionAvailable({bucket}){
+  const journal=await read(bucket)
+  ensure(!journal||journal.value.state==='settled','EPG_PROMOTION_REVIEW_REQUIRED')
+}
+
 export async function beginEpgPromotion({bucket,plan,now=Date.now()}){
   const previous=await read(bucket)
   ensure(!previous||previous.value.state==='settled','EPG_PROMOTION_REVIEW_REQUIRED')
