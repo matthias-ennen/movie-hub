@@ -1,0 +1,48 @@
+name: AP00 verified EPG reuse projection (read only)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/verified-epg-reuse-plan.yml
+permissions:
+  contents: read
+env:
+  DATA_CHECKPOINT_BUCKET: ${{ vars.MOVIE_HUB_CHECKPOINT_BUCKET }}
+  DATA_CHECKPOINT_ENABLED: ${{ vars.MOVIE_HUB_DURABLE_CHECKPOINT_ENABLED }}
+jobs:
+  readiness:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[verified-epg-reuse-plan-once]'))) }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: firebase-production
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Require existing private checkpoint bucket
+        run: |
+          test "$DATA_CHECKPOINT_ENABLED" = true
+          test "$DATA_CHECKPOINT_BUCKET" = movie-hub-62459-nightly-checkpoints
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: movie-hub-62459
+          workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
+          service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Project reuse of verified EPG pairs
+        env:
+          VERIFIED_EPG_REUSE_PLAN: 'true'
+          WAIPU_PRODUCTION_SHA256: '1de807bf9f88fda4b4b7cbb98a43a1e5bb840552abab1500c8c157079443aeec'
+          JOYN_PRODUCTION_SHA256: 'a68a4373ca72909b6d933dc21fc7fcbf732e6ee576b2f86fe6203f7144aaee59'
+          WAIPU_ISOLATED_SHA256: '49e0a2d28465abaeb2815715723b67bb13a0023763e50fbaa47e891c9df0371a'
+          JOYN_ISOLATED_SHA256: '25a91bda5654adc904791e2600ad40109eb6b35471f510e432db94fda371185d'
+        run: node scripts/run-verified-epg-reuse-plan.mjs
