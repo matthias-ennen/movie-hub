@@ -9,6 +9,8 @@ import {
   makeArchive,
   uploadCheckpoint,
   restoreCheckpointPointer,
+  stageVerifiedCheckpoint,
+  switchStagedCheckpoint,
   validateArchiveListing,
 } from '../scripts/durable-data-checkpoint.mjs'
 
@@ -73,6 +75,56 @@ afterEach(async () => {
 })
 
 describe('durable checkpoint', () => {
+  async function stagedFixture() {
+    const root=await workspace(),bucket=fakeBucket(),group='tmdb'
+    await put(root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[1]}})
+    await uploadCheckpoint({root,group,bucket,expectedGeneration:'0'})
+    const original=await downloadCheckpoint({root,group,bucket})
+    const next={kind:'tmdb-change-state',version:1,pending:{movie:[2]}}
+    await put(root,'artifacts/tmdb-data/state.json',next)
+    const value=await makeArchive({root,group})
+    directories.push(value.directory)
+    const args={bucket,group,archive:value.archive,sha256:value.sha256,size:value.size,now:Date.parse(original.savedAt)+1000}
+    const staged=await stageVerifiedCheckpoint(args)
+    return {root,bucket,group,original,next,value,args,staged}
+  }
+
+  it('stages an exact archive without changing the current pointer and switches only on explicit request',async()=>{
+    const a=await stagedFixture()
+    expect(await downloadCheckpoint({root:a.root,group:a.group,bucket:a.bucket})).toEqual(a.original)
+    expect(a.staged.pointer.sha256).toBe(a.value.sha256)
+    const switched=await switchStagedCheckpoint({bucket:a.bucket,group:a.group,staged:a.staged,expectedCurrent:a.original})
+    expect(switched.sha256).toBe(a.value.sha256)
+    expect(a.bucket.objects.has(a.original.object)).toBe(true)
+    await downloadCheckpoint({root:a.root,group:a.group,bucket:a.bucket})
+    expect(JSON.parse(await readFile(join(a.root,'artifacts/tmdb-data/state.json')))).toEqual(a.next)
+  })
+
+  it('rejects a wrong local candidate hash and a corrupted staged object',async()=>{
+    const a=await stagedFixture()
+    await expect(stageVerifiedCheckpoint({...a.args,sha256:'0'.repeat(64)})).rejects.toThrow('Local candidate identity mismatch')
+    const corrupt=Buffer.from(a.bucket.objects.get(a.staged.pointer.object))
+    corrupt[0]^=255
+    a.bucket.objects.set(a.staged.pointer.object,corrupt)
+    await expect(switchStagedCheckpoint({bucket:a.bucket,group:a.group,staged:a.staged,expectedCurrent:a.original})).rejects.toThrow('Staged checkpoint readback mismatch')
+    expect(await downloadCheckpoint({root:a.root,group:a.group,bucket:a.bucket})).toEqual(a.original)
+  })
+
+  it('refuses a staged object with a changed generation even if the bytes match',async()=>{
+    const a=await stagedFixture()
+    await a.bucket.upload(a.value.archive,{destination:a.staged.pointer.object})
+    await expect(switchStagedCheckpoint({bucket:a.bucket,group:a.group,staged:a.staged,expectedCurrent:a.original})).rejects.toThrow('Staged checkpoint generation changed')
+    expect(await downloadCheckpoint({root:a.root,group:a.group,bucket:a.bucket})).toEqual(a.original)
+  })
+
+  it('does not replace a newer checkpoint when a staged candidate becomes stale',async()=>{
+    const a=await stagedFixture()
+    await put(a.root,'artifacts/tmdb-data/state.json',{kind:'tmdb-change-state',version:1,pending:{movie:[3]}})
+    const newest=await uploadCheckpoint({root:a.root,group:a.group,bucket:a.bucket,expectedGeneration:a.original.pointerGeneration})
+    await expect(switchStagedCheckpoint({bucket:a.bucket,group:a.group,staged:a.staged,expectedCurrent:a.original})).rejects.toThrow('Checkpoint pointer changed')
+    expect((await downloadCheckpoint({root:a.root,group:a.group,bucket:a.bucket})).sha256).toBe(newest.sha256)
+  })
+
   async function rollbackFixture() {
     const root = await workspace(), bucket = fakeBucket()
     const oldState = { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } }
