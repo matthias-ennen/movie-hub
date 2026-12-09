@@ -1290,3 +1290,41 @@ describe('verified EPG reuse projection',()=>{
     expect(()=>planVerifiedEpgReuse({production,isolated:{...isolated,counts:{...isolated.counts,missing:0}}})).toThrow('REUSE_COUNTS_INVALID')
   })
 })
+
+
+import {inspectEpgCache} from '../scripts/epg-cache-observation.mjs'
+import {rehearseEpgReuseCandidate} from '../scripts/epg-reuse-candidate.mjs'
+describe('disposable verified EPG candidate',()=>{
+  async function setup(source){
+    const f=await epgFixture(source),root=await workspace(),directory=join(root,'artifacts',source+'-sync')
+    const doc=JSON.parse(await readFile(join(f.sourceDirectory,'checkpoint.json')))
+    const rows=source==='waipu'?'slots':'windows'
+    doc[rows]={}
+    doc.productionOnly={sentinel:true}
+    await put(directory,'checkpoint.json',doc)
+    const live=source==='waipu'?'match-decisions.json':'match-cache.json'
+    await put(root,'artifacts/'+source+'-live/'+live,{preserve:true})
+    if(source==='joyn')await put(directory,'source-health.json',{kind:'joyn-source-health',schemaVersion:1,circuit:epgCircuit,history:['keep']})
+    const production=await inspectEpgCache({directory,scope:f.scope,now:epgNow})
+    const isolated=await inspectEpgCache({directory:f.sourceDirectory,scope:f.scope,now:epgNow})
+    const plan=planVerifiedEpgReuse({production,isolated})
+    return {f,root,directory,doc,plan,production,args:{root,isolatedDirectory:f.sourceDirectory,scope:f.scope,now:epgNow,production,plan}}
+  }
+  it.each(['waipu','joyn'])('rehearses %s without modifying original checkpoint or live matcher state',async source=>{
+    const a=await setup(source)
+    expect(a.plan.selected).toHaveLength(1)
+    const before=await readFile(join(a.directory,'checkpoint.json'))
+    const result=await rehearseEpgReuseCandidate(a.args)
+    expect(result).toMatchObject({verifiedPairs:1,originalUnchanged:true,archiveRoundtripVerified:true,counts:a.plan.counts,publicationAuthorized:false})
+    expect(await readFile(join(a.directory,'checkpoint.json'))).toEqual(before)
+  })
+  it('refuses an orphan target and refuses changed isolated payload bytes',async()=>{
+    const a=await setup('joyn'),key=a.plan.selected[0].key
+    await put(a.directory,'cache/'+key+'.json',{orphan:true})
+    await expect(rehearseEpgReuseCandidate(a.args)).rejects.toThrow('REUSE_CANDIDATE_PAYLOAD_COLLISION')
+    await rm(join(a.directory,'cache',key+'.json'))
+    const bytes=await readFile(a.f.file)
+    await writeFile(a.f.file,Buffer.concat([bytes,Buffer.from(' ')]))
+    await expect(rehearseEpgReuseCandidate(a.args)).rejects.toThrow('REUSE_CANDIDATE_PAYLOAD_MISMATCH')
+  })
+})
