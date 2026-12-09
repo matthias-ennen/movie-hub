@@ -1239,3 +1239,28 @@ describe('historical programme coverage from actual archived bytes',()=>{
       stationsWithoutProgrammes:f.scope.stationIds.length-1,historicalDiagnostic:true,publicationAuthorized:false})
   })
 })
+
+
+import {assessReferenceEpg,runReferenceReadiness} from '../scripts/run-reference-readiness.mjs'
+describe('production reference readiness without promotion or source calls',()=>{
+  it('distinguishes known missing/due work beyond one configured Waipu section from corruption',()=>{
+    const options={source:'waipu',circuit:'clear',workflow:bulkProductionWorkflow}
+    const counts={expected:19152,satisfied:10000,due:1000,missing:8152,invalid:0,missingReferenced:0,outsideScope:120}
+    expect(assessReferenceEpg({...options,counts})).toMatchObject({pending:9152,minimumSections:2,singleSectionPossible:false,reasons:['more-than-one-configured-section-required'],publicationAuthorized:false})
+    expect(assessReferenceEpg({...options,counts:{...counts,invalid:1}})).toMatchObject({pending:null,minimumSections:null,singleSectionPossible:false,reasons:['cache-integrity-review-required']})
+    expect(assessReferenceEpg({...options,circuit:'blocked-manual',counts:{...counts,satisfied:19152,due:0,missing:0}})).toMatchObject({pending:0,singleSectionPossible:false,reasons:['circuit-not-clear']})
+  })
+  it('reports Joyn root count as an estimate rather than HTTP admission',()=>{
+    expect(assessReferenceEpg({source:'joyn',workflow:bulkProductionWorkflow,circuit:'clear',
+      counts:{expected:56,satisfied:0,due:0,missing:56,invalid:0,missingReferenced:0,outsideScope:4}})).toMatchObject({pending:56,minimumSections:1,singleSectionPossible:true,estimateOnly:true,publicationAuthorized:false})
+  })
+  it('does not bootstrap absent production groups or write any remote object',async()=>{
+    const bucket=fakeBucket()
+    const result=await runReferenceReadiness({bucket,workflow:bulkProductionWorkflow,clock:()=>epgNow})
+    expect(result).toMatchObject({pointers:{tmdb:null,waipu:null,joyn:null},reports:[
+      {source:'waipu',reasons:['missing-checkpoint'],singleSectionPossible:false},
+      {source:'joyn',reasons:['missing-checkpoint'],singleSectionPossible:false}
+    ],sourceRequests:0,checkpointWrites:0,productionDataWrites:0,publicationAuthorized:false})
+    expect(bucket.objects.size).toBe(0)
+  })
+})
