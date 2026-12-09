@@ -261,3 +261,29 @@ Both sources now have complete acquisition evidence at their respective historic
 ## Read-only historical programme coverage
 
 New diagnostic workflow restores the exact final Waipu and Joyn private archives with existing SHA/readback and settled-journal gates, validates their historical receipts and identical 14-day UTC horizon, counts actual programme interval unions for each station/day from verified payload bytes. Overlapping and repeated records never inflate duration. Counts raw rows (not unique programme titles), empty tasks, outside inventory/horizon rows, empty/partial/full station-days, stations with no programme, total covered duration and gap count/largest gap, and per-day aggregate coverage. Reports only aggregate data; no programme titles or raw payloads printed. Historical outside-scope pairs not credited. Receipt observation times are distinct, not proof of simultaneous current freshness. Missing or invalid pairs fail closed. No thresholds for publication inferred; empty/partial days can reflect actual broadcaster schedules. This is diagnostic only, never a production admission or source request. Recheck both exact pointers and settled journals before reporting. New one-time merge marker `[isolated-epg-coverage-once]` triggers only this read-only diagnostic; no provider HTTP, checkpoint/journal writes, automatic schedule or production publication. Tests cover overlap/gap maths, incomplete acquisition refusal and sparse real archived payloads for both adapters. Integrated reference remains open.
+
+
+## Historical programme coverage result — 2026-12-09
+
+PR #999 CI 48162740037 / APK 48162740142 passed (432 test files, 3174 application tests, 37 email tests, browser). Merge `bb8b8c06ad957db1682310d2833ac538a07579ea`; main CI 48261885959 / APK 48261885979 / Deploy Firebase 48261886049 passed. Read-only run 48261886009 / job 148157552558 completed 08:34:26 UTC. Both exact final archive SHA values and settled journals verified; identical historical UTC horizon 2026-12-08 through 2026-12-21 inclusive. Zero provider requests, checkpoint writes or production data writes; publication unauthorized.
+
+| Metric | Waipu | Joyn |
+|---|---:|---:|
+| Stations | 228 | 123 |
+| Acquired tasks | 19152 | 56 |
+| Empty tasks | 0 | 0 |
+| Raw programme rows (not unique titles) | 125711 | 87696 |
+| Rows outside station inventory | 0 | 14990 |
+| Rows outside horizon | 12 | 46 |
+| Full station-days | 3192 | 1519 |
+| Partial station-days | 0 | 42 |
+| Empty station-days | 0 | 161 |
+| Stations with no programme over entire horizon | 0 | 0 |
+| Union coverage | 100% | 89.62148744999354% |
+| Gaps | 0 | 203 |
+
+Joyn coverage nearly complete for days 1–6, declines from day 7. All 123 stations have some programme in the horizon. Outside-inventory rows not credited; no conclusion that missing future programmes are exclusively caused by upstream schedule availability, nor that the matcher causes them. Historical diagnostics do not establish today's rolling freshness. Existing Joyn production validation requires nonempty EPG for each station over the horizon, not 100% continuous duration. No new publication threshold or adapter change is introduced. Repeated listener warnings remain unresolved.
+
+## Production reference readiness preflight
+
+The isolated test archives are separate from existing production checkpoint groups and have not been promoted. A complete isolated acquisition does not guarantee that the current production starting state fits a single bounded integrated reference. Before any full reference launch, restore only the actual production tmdb/waipu/joyn checkpoints into a disposable workspace; verify archive hashes and current pointer identities. Reuse production checkpoint observation and inspect actual referenced EPG bytes at a real current 14-day scope (configured Waipu station IDs and recent historical Joyn inventory). Report current missing/due/invalid/missing referenced, circuit state, TMDB cursor age and pending counts, existing configured per-section limits and conservative minimum number of sections. Missing/corrupt states never treated as permission to bootstrap. Joyn split cost not predicted from root counts. No test snapshot promotion, source requests, writes, publication permission, schedule or IAM changes. Public baseline and all subsequent integrated source/detail/matcher/publication gates remain separate requirements. One-shot marker `[reference-readiness-once]` starts only this diagnostic after CI. Three offline cases cover bounded estimate, corruption/circuit, Joyn uncertainty and absent groups without writes.
