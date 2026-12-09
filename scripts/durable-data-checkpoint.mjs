@@ -230,6 +230,12 @@ function validGeneration(value) {
   return typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value))
 }
 
+// Metadata only; a caller must independently verify archive bytes.
+export async function readCheckpointPointer({bucket,group}) {
+  paths(group)
+  return readPointer(bucket,group)
+}
+
 async function readPointer(bucket, group) {
   let metadata
   try { [metadata] = await bucket.file(pointerPath(group)).getMetadata() }
