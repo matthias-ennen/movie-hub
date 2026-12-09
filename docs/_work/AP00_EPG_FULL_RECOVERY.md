@@ -319,3 +319,27 @@ Both circuits clear, no invalid or missing referenced pairs, exact production/is
 ## Disposable production candidate rehearsal
 
 Before permitting any production integration, independently reconstruct each candidate using a copy of the exact restored production group. Recompute the same selection at execution time, retain original checkpoint fields except selected slots/windows, copy only original isolated payload bytes with matching SHA and timestamps. Reject orphan collisions rather than overwrite unreferenced bytes. Preserve all original unrelated file bytes including matcher/detail/cache state, existing circuit and stability metadata; verify every retained observation and the projected aggregate counts. Build a local production-format archive and independently validate/extract it with the original archive reader, compare the complete file manifest against the expected manifest, and verify original restored production files remain unchanged. Exact remote pointers and isolated execution journals are rechecked by the outer diagnostic. Report aggregate candidate hash, size, verified pair count, and round-trip evidence only; delete local candidates on exit. No remote writes, source calls, publication, budget, schedule or IAM changes. No claim that a real candidate has passed until the main diagnostic finishes. Future actual integration must revalidate rolling scope, live inventory, admission, remote generation, original rollback and the complete integrated reference. The one-time marker `[epg-reuse-candidate-rehearsal-once]` triggers only this diagnostic. AP00 remains open.
+
+
+## Real candidate rehearsal result — 2026-12-09
+
+PR #1002 merged as `9408f1c5f79717f87996b63803a2fda59a5a637f`. Main CI 48370698511, APK 48370699470, Deploy Firebase 48370699321 and read-only rehearsal 48370698943 / job 148541816749 all succeeded. Aggregate receipt 18:33:23 UTC.
+
+| Metric | Waipu | Joyn |
+|---|---:|---:|
+| Expected windows | 19152 | 56 |
+| Candidate satisfied | 15276 | 40 |
+| Added | 6840 | 20 |
+| Refreshed | 0 | 20 |
+| Due | 2508 | 12 |
+| Missing | 1368 | 4 |
+| Pending | 3876 | 16 |
+| Conflicts | 0 | 0 |
+| Preserved files (receipt) | 541037 | 41 |
+| Candidate archive bytes | 305635501 | 53647381 |
+
+Both original manifests unchanged, archive round-trip verified, no invalid/missing referenced pairs. Candidate archives were disposable and deleted. Zero source requests, checkpoint writes or production data writes by this diagnostic; publication not authorized. Counts are time-specific and must be recomputed at actual integration. PassThrough MaxListenersExceededWarning persists; npm install reported dependency advisories (34 total, including development dependencies; CI passed its production gate). Joyn recursive request costs remain unknown.
+
+## Remote readback gate before controlled promotion
+
+Add opt-in `verifyRemote` to existing checkpoint upload: after local archive validation and create-only upload, fetch exact object generation and download that generation to temporary storage; verify size and SHA256 against the locally validated bytes before pointer CAS. Failure leaves original pointer and original archive untouched; a concurrent pointer change fails CAS. An orphan staged object may remain for later reviewed cleanup; never delete existing evidence automatically. Existing callers unchanged; fake-bucket tests cover successful readback, altered remote bytes and stale pointer generation. This is only a prerequisite, not an enabled production integration. Actual integration still needs fresh scope/TTL and live inventory admission, settled journals, exact original pointer identity and a verified rollback strategy, fail-closed handling of partial two-source promotion and post-promotion readback. No publication or automatic triggers added. AP00 stays open.

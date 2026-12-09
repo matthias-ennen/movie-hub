@@ -72,6 +72,51 @@ afterEach(async () => {
 })
 
 describe('durable checkpoint', () => {
+  it('verifies remote staged bytes before switching the existing pointer', async () => {
+    const root = await workspace(), bucket = fakeBucket()
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } })
+    const original = await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
+    const observed = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [2] } })
+    const next = await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: observed.pointerGeneration, verifyRemote: true })
+    expect(next.sha256).not.toBe(original.sha256)
+    expect(bucket.objects.has(original.object)).toBe(true)
+    const actual = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    expect(actual.sha256).toBe(next.sha256)
+  })
+
+  it('leaves the old pointer and archive intact if staged remote bytes are corrupted', async () => {
+    const root = await workspace(), bucket = fakeBucket()
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } })
+    const original = await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
+    const observed = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    const upload = bucket.upload.bind(bucket)
+    bucket.upload = async (path, opts) => {
+      await upload(path, opts)
+      const corrupt = Buffer.from(bucket.objects.get(opts.destination))
+      corrupt[0] ^= 0xff
+      bucket.objects.set(opts.destination, corrupt)
+    }
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [2] } })
+    await expect(uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: observed.pointerGeneration, verifyRemote: true })).rejects.toThrow('Staged checkpoint readback mismatch')
+    const actual = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    expect(actual.sha256).toBe(original.sha256)
+    expect(actual.pointerGeneration).toBe(observed.pointerGeneration)
+  })
+
+  it('does not replace a newer pointer after successful staged readback', async () => {
+    const root = await workspace(), bucket = fakeBucket()
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [1] } })
+    await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: '0' })
+    const old = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [2] } })
+    const newer = await uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: old.pointerGeneration })
+    await put(root, 'artifacts/tmdb-data/state.json', { kind: 'tmdb-change-state', version: 1, pending: { movie: [3] } })
+    await expect(uploadCheckpoint({ root, group: 'tmdb', bucket, expectedGeneration: old.pointerGeneration, verifyRemote: true })).rejects.toMatchObject({code:412})
+    const actual = await downloadCheckpoint({ root, group: 'tmdb', bucket })
+    expect(actual.sha256).toBe(newer.sha256)
+  })
+
   it('validates every line beyond the former 30 MiB buffer limit', async () => {
     let count = 0
     const total = 350000
