@@ -74,7 +74,7 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
-import {coordinateEpgPromotion} from '../scripts/epg-promotion-coordinator.mjs'
+import {coordinateEpgPromotion,rollbackEpgPromotion} from '../scripts/epg-promotion-coordinator.mjs'
 import {inspectEpgPromotion} from '../scripts/epg-promotion-journal.mjs'
 
 describe('EPG promotion coordinator',()=>{
@@ -139,6 +139,53 @@ describe('EPG promotion coordinator',()=>{
     expect(report.states).toEqual({waipu:'candidate',joyn:'original'})
     expect(report.journal.value.state).toBe('active')
     await expect(coordinateEpgPromotion(a)).rejects.toThrow('EPG_PROMOTION_REVIEW_REQUIRED')
+  })
+  async function partial(a){
+    await expect(coordinateEpgPromotion({...a,assertAdmission:async({phase})=>phase!=='switch-joyn'})).rejects.toThrow('EPG_PROMOTION_ADMISSION_DENIED')
+    const {journal}=await inspectEpgPromotion({bucket:a.bucket})
+    const expectedPointers={}
+    for(const group of ['waipu','joyn'])expectedPointers[group]=await downloadCheckpoint({bucket:a.bucket,group,apply:false})
+    return {...a,admission:journal,expectedPointers}
+  }
+  it('explicitly rolls back partial promotion and records both verified original generations',async()=>{
+    const a=await fixture(),review=await partial(a)
+    const result=await rollbackEpgPromotion(review)
+    expect(result.publicationAuthorized).toBe(false)
+    expect(result.journal.value.outcome).toBe('rolled-back')
+    for(const group of ['waipu','joyn']){
+      const pointer=await downloadCheckpoint({bucket:a.bucket,group,apply:false})
+      expect(pointer.sha256).toBe(a.candidates[group].original.sha256)
+      expect(pointer.savedAt).toBe(a.candidates[group].original.savedAt)
+      expect(result.journal.value.rollbackPointers[group]).toEqual(pointer)
+    }
+    expect(result.journal.value.rollbackPointers.waipu.pointerGeneration).not.toBe(a.candidates.waipu.original.pointerGeneration)
+    expect(result.journal.value.rollbackPointers.joyn.pointerGeneration).toBe(a.candidates.joyn.original.pointerGeneration)
+  })
+  it('leaves intent active rather than overwriting a pointer that changed after review',async()=>{
+    const a=await fixture(),review=await partial(a)
+    const root=await workspace()
+    await put(root,'artifacts/joyn-sync/checkpoint.json',{kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{},fixtureRevision:3})
+    const newest=await uploadCheckpoint({root,group:'joyn',bucket:a.bucket,expectedGeneration:review.expectedPointers.joyn.pointerGeneration})
+    await expect(rollbackEpgPromotion(review)).rejects.toThrow('Checkpoint pointer changed')
+    expect((await downloadCheckpoint({bucket:a.bucket,group:'joyn',apply:false})).sha256).toBe(newest.sha256)
+    expect((await inspectEpgPromotion({bucket:a.bucket})).journal.value.state).toBe('active')
+  })
+  it('does not settle rollback if either original archive fails verification',async()=>{
+    const a=await fixture(),review=await partial(a)
+    const object=a.candidates.joyn.original.object
+    const corrupt=Buffer.from(a.bucket.objects.get(object))
+    corrupt[0]^=255
+    a.bucket.objects.set(object,corrupt)
+    await expect(rollbackEpgPromotion(review)).rejects.toThrow('checksum mismatch')
+    expect((await inspectEpgPromotion({bucket:a.bucket})).journal.value.state).toBe('active')
+  })
+  it('reconciles an already restored original only after exact review and archive verification',async()=>{
+    const a=await fixture(),review=await partial(a)
+    const restored=await restoreCheckpointPointer({bucket:a.bucket,group:'waipu',originalPointer:a.candidates.waipu.original,expectedCurrent:review.expectedPointers.waipu})
+    await expect(rollbackEpgPromotion(review)).rejects.toThrow('Checkpoint pointer changed')
+    const result=await rollbackEpgPromotion({...review,expectedPointers:{...review.expectedPointers,waipu:restored}})
+    expect(result.journal.value.outcome).toBe('rolled-back')
+    expect(result.journal.value.rollbackPointers.waipu).toEqual(restored)
   })
   it('refuses switching when fresh admission fails, leaving the durable intent open',async()=>{
     const a=await fixture()
