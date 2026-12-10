@@ -3,7 +3,7 @@
  * Future caller must verify staged archives and hold production concurrency.
  */
 import {randomUUID} from 'node:crypto'
-import {readCheckpointPointer,assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
+import {readCheckpointPointer,assertCheckpointPointerUnchanged,downloadCheckpoint} from './durable-data-checkpoint.mjs'
 
 const sources=['waipu','joyn']
 const path='pipeline-execution/v1/epg-promotion/journal.json'
@@ -41,7 +41,15 @@ function validate(value){
   if(value.state==='active')ensure(value.finishedAt===null&&value.outcome===null,'EPG_PROMOTION_JOURNAL_INVALID')
   else ensure(value.state==='settled'&&timeOK(value.finishedAt)&&
     Date.parse(value.finishedAt)>=Date.parse(value.startedAt)&&
-    ['both-promoted','unchanged'].includes(value.outcome),'EPG_PROMOTION_JOURNAL_INVALID')
+    ['both-promoted','unchanged','rolled-back'].includes(value.outcome),'EPG_PROMOTION_JOURNAL_INVALID')
+  if(value.outcome==='rolled-back'){
+    const normalized=Object.fromEntries(sources.map(group=>{
+      const pointer=originalIdentity(value.rollbackPointers?.[group],group)
+      ensure(same(identity(pointer,group),identity(value.plan[group].original,group)),'EPG_PROMOTION_ROLLBACK_POINTER_INVALID')
+      return [group,pointer]
+    }))
+    ensure(same(normalized,value.rollbackPointers),'EPG_PROMOTION_JOURNAL_INVALID')
+  }else ensure(value.rollbackPointers===undefined,'EPG_PROMOTION_JOURNAL_INVALID')
   return value
 }
 async function read(bucket){
@@ -113,4 +121,28 @@ export async function settleEpgPromotion({bucket,admission,outcome,now=Date.now(
   const expected=outcome==='both-promoted'?'candidate':'original'
   ensure(sources.every(group=>observed.states[group]===expected),'EPG_PROMOTION_REVIEW_REQUIRED')
   return commit(bucket,{...admission.value,state:'settled',finishedAt:new Date(now).toISOString(),outcome},admission.generation)
+}
+
+// Explicit rollback settlement: only the reviewed, exact original identities
+// may be accepted, including a new pointer generation after verified rollback.
+// Revalidate both archive payloads; a pointer identity alone is insufficient.
+export async function settleEpgPromotionRollback({bucket,admission,expectedPointers,now=Date.now()}){
+  ensure(admission?.value?.state==='active'&&genOK(admission.generation)&&
+    Number.isSafeInteger(now),'EPG_PROMOTION_SETTLEMENT_INVALID')
+  const observed=await inspectEpgPromotion({bucket})
+  ensure(observed&&observed.journal.generation===admission.generation&&
+    same(observed.journal.value,admission.value),'EPG_PROMOTION_OWNERSHIP_LOST')
+  const rollbackPointers={}
+  for(const group of sources){
+    const original=admission.value.plan[group].original
+    const expected=originalIdentity(expectedPointers?.[group],group)
+    ensure(same(identity(expected,group),identity(original,group)),'EPG_PROMOTION_ROLLBACK_POINTER_INVALID')
+    await assertCheckpointPointerUnchanged({bucket,group,pointer:expected})
+    const verified=await downloadCheckpoint({bucket,group,apply:false,requirePresent:true,expectedSha256:original.sha256})
+    ensure(same(originalIdentity(verified,group),expected),'EPG_PROMOTION_ROLLBACK_POINTER_INVALID')
+    rollbackPointers[group]=expected
+  }
+  for(const group of sources)await assertCheckpointPointerUnchanged({bucket,group,pointer:rollbackPointers[group]})
+  return commit(bucket,{...admission.value,state:'settled',finishedAt:new Date(now).toISOString(),
+    outcome:'rolled-back',rollbackPointers},admission.generation)
 }
