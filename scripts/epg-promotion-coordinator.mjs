@@ -4,9 +4,9 @@
  * A failure after journal creation deliberately leaves the intent active.
  */
 import {stageVerifiedCheckpoint,switchStagedCheckpoint,downloadCheckpoint,
-  assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
+  assertCheckpointPointerUnchanged,restoreCheckpointPointer} from './durable-data-checkpoint.mjs'
 import {assertEpgPromotionAvailable,beginEpgPromotion,inspectEpgPromotion,
-  settleEpgPromotion} from './epg-promotion-journal.mjs'
+  settleEpgPromotion,settleEpgPromotionRollback,classifyPromotionPointer} from './epg-promotion-journal.mjs'
 
 const sources=['waipu','joyn']
 const ensure=(ok,code)=>{if(!ok)throw Error(code)}
@@ -68,5 +68,45 @@ export async function coordinateEpgPromotion({bucket,candidates,assertAdmission,
   const finishedAt=await admit('before-settlement')
   await checkIntent()
   const settled=await settleEpgPromotion({bucket,admission,outcome:'both-promoted',now:finishedAt})
+  return {journal:settled,publicationAuthorized:false}
+}
+
+// Explicit recovery of a reviewed active intent, never a blind retry.
+// External production concurrency must remain held for the whole operation.
+export async function rollbackEpgPromotion({bucket,admission,expectedPointers,assertAdmission,clock=Date.now}={}){
+  ensure(admission?.value?.state==='active'&&typeof assertAdmission==='function'&&
+    typeof clock==='function','EPG_PROMOTION_ADMISSION_REQUIRED')
+  const admit=async phase=>{
+    const now=clock()
+    ensure(Number.isSafeInteger(now)&&await assertAdmission({phase,now})===true,'EPG_PROMOTION_ADMISSION_DENIED')
+    return now
+  }
+  async function checkIntent(){
+    const observed=await inspectEpgPromotion({bucket})
+    ensure(observed&&observed.journal.generation===admission.generation&&
+      same(observed.journal.value,admission.value),'EPG_PROMOTION_OWNERSHIP_LOST')
+  }
+  await admit('before-rollback')
+  await checkIntent()
+  const current={}
+  // Review both exact current pointer identities before modifying either.
+  for(const group of sources){
+    const pointer=await assertCheckpointPointerUnchanged({bucket,group,pointer:expectedPointers?.[group]})
+    const state=classifyPromotionPointer(group,admission.value.plan[group],pointer)
+    ensure(['original','original-new-generation','candidate'].includes(state),'EPG_PROMOTION_REVIEW_REQUIRED')
+    current[group]=pointer
+  }
+  for(const group of sources){
+    await admit('rollback-'+group)
+    await checkIntent()
+    for(const source of sources)await assertCheckpointPointerUnchanged({bucket,group:source,pointer:current[source]})
+    const plan=admission.value.plan[group]
+    if(classifyPromotionPointer(group,plan,current[group])==='candidate'){
+      current[group]=await restoreCheckpointPointer({bucket,group,originalPointer:plan.original,expectedCurrent:current[group]})
+    }
+  }
+  const now=await admit('before-rollback-settlement')
+  await checkIntent()
+  const settled=await settleEpgPromotionRollback({bucket,admission,expectedPointers:current,now})
   return {journal:settled,publicationAuthorized:false}
 }
