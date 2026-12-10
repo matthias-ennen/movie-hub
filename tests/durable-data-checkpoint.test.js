@@ -74,6 +74,81 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
 })
 
+import {coordinateEpgPromotion} from '../scripts/epg-promotion-coordinator.mjs'
+import {inspectEpgPromotion} from '../scripts/epg-promotion-journal.mjs'
+
+describe('EPG promotion coordinator',()=>{
+  async function fixture(){
+    const root=await workspace(),bucket=fakeBucket(),candidates={}
+    for(const group of ['waipu','joyn']){
+      const path='artifacts/'+group+'-sync/checkpoint.json'
+      const original=group==='waipu'?{kind:'waipu-sync-checkpoint',schemaVersion:1,slots:{},circuit:{}}:
+        {kind:'joyn-sync-checkpoint',schemaVersion:1,windows:{}}
+      await put(root,path,original)
+      await uploadCheckpoint({root,group,bucket,expectedGeneration:'0'})
+      const pointer=await downloadCheckpoint({root,group,bucket})
+      await put(root,path,{...original,fixtureRevision:2})
+      const archive=await makeArchive({root,group})
+      directories.push(archive.directory)
+      candidates[group]={original:pointer,...archive}
+    }
+    const now=Math.max(...Object.values(candidates).map(x=>Date.parse(x.original.savedAt)))+1000
+    return {bucket,candidates,clock:()=>now,assertAdmission:async()=>true}
+  }
+  it('stages both candidates before the first switch and settles only after both readbacks',async()=>{
+    const a=await fixture(),phases=[]
+    const result=await coordinateEpgPromotion({...a,assertAdmission:async({phase})=>{
+      phases.push(phase)
+      if(phase==='switch-waipu'){
+        const {journal,states}=await inspectEpgPromotion({bucket:a.bucket})
+        expect(states).toEqual({waipu:'original',joyn:'original'})
+        for(const group of ['waipu','joyn']){
+          const entry=journal.value.plan[group]
+          expect(entry.candidate.sha256).toBe(a.candidates[group].sha256)
+          expect(entry.objectGeneration).toMatch(/^[1-9][0-9]*$/)
+          expect(a.bucket.objects.has(entry.candidate.object)).toBe(true)
+        }
+      }
+      return true
+    }})
+    expect(result.publicationAuthorized).toBe(false)
+    expect(result.journal.value.outcome).toBe('both-promoted')
+    expect(phases).toEqual(['before-staging','stage-waipu','stage-joyn','before-intent','switch-waipu','switch-joyn','before-settlement'])
+    for(const group of ['waipu','joyn']){
+      expect((await downloadCheckpoint({bucket:a.bucket,group,apply:false})).sha256).toBe(a.candidates[group].sha256)
+      expect(a.bucket.objects.has(a.candidates[group].original.object)).toBe(true)
+    }
+  })
+  it('leaves both original pointers unchanged when the second archive cannot be staged',async()=>{
+    const a=await fixture()
+    a.candidates.joyn.sha256='0'.repeat(64)
+    await expect(coordinateEpgPromotion(a)).rejects.toThrow('Local candidate identity mismatch')
+    expect(await inspectEpgPromotion({bucket:a.bucket})).toBeNull()
+    for(const group of ['waipu','joyn'])
+      expect(await downloadCheckpoint({bucket:a.bucket,group,apply:false})).toEqual(a.candidates[group].original)
+  })
+  it('keeps partial promotion active and blocks another run after a second pointer write fails',async()=>{
+    const a=await fixture(),file=a.bucket.file.bind(a.bucket)
+    a.bucket.file=(name,options)=>{
+      const handle=file(name,options)
+      if(name==='data-checkpoints/v1/joyn/latest.json')handle.save=async()=>{throw Error('simulated pointer write failure')}
+      return handle
+    }
+    await expect(coordinateEpgPromotion(a)).rejects.toThrow('simulated pointer write failure')
+    const report=await inspectEpgPromotion({bucket:a.bucket})
+    expect(report.states).toEqual({waipu:'candidate',joyn:'original'})
+    expect(report.journal.value.state).toBe('active')
+    await expect(coordinateEpgPromotion(a)).rejects.toThrow('EPG_PROMOTION_REVIEW_REQUIRED')
+  })
+  it('refuses switching when fresh admission fails, leaving the durable intent open',async()=>{
+    const a=await fixture()
+    await expect(coordinateEpgPromotion({...a,assertAdmission:async({phase})=>phase!=='switch-waipu'})).rejects.toThrow('EPG_PROMOTION_ADMISSION_DENIED')
+    const report=await inspectEpgPromotion({bucket:a.bucket})
+    expect(report.states).toEqual({waipu:'original',joyn:'original'})
+    expect(report.journal.value.state).toBe('active')
+  })
+})
+
 describe('durable checkpoint', () => {
   async function stagedFixture() {
     const root=await workspace(),bucket=fakeBucket(),group='tmdb'
