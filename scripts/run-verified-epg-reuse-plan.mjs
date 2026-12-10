@@ -1,8 +1,10 @@
 /** AP00: read-only reuse plan, never a production promotion. */
-import {mkdtemp,readFile,rm,copyFile,mkdir} from 'node:fs/promises'
+import {mkdtemp,readFile,rm,copyFile,mkdir,stat} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {pathToFileURL} from 'node:url'
+import {createHash} from 'node:crypto'
+import {createReadStream} from 'node:fs'
 import {downloadCheckpoint,assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
 import {epgRecoveryPath,validateEpgRecoveryDirectory} from './epg-recovery-bundle.mjs'
 import {assertPipelineExecutionAvailable} from './pipeline-execution-admission.mjs'
@@ -96,6 +98,9 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
         consumeVerifiedArchive:consumeVerifiedCandidates?async archive=>{
           const destination=join(root,'verified-handoff',source+'.tar.gz')
           await copyFile(archive.archive,destination)
+          const hash=createHash('sha256')
+          for await(const chunk of createReadStream(destination))hash.update(chunk)
+          ensure((await stat(destination)).size===archive.size&&hash.digest('hex')===archive.sha256,'REUSE_HANDOFF_COPY_MISMATCH')
           handoff[source]={archive:destination,sha256:archive.sha256,size:archive.size,
             original:prodPointer,isolated:testPointer,scope,selected:plan.selected}
         }:undefined}):null
@@ -110,7 +115,9 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
     }
     if(consumeVerifiedCandidates)await consumeVerifiedCandidates(handoff)
     return {kind:rehearse?'moviehub-ap00-epg-reuse-candidate-rehearsal':'moviehub-ap00-verified-epg-reuse-plan',version:1,reports,diagnosticOnly:true,
-      sourceRequests:0,checkpointWrites:0,productionDataWrites:0,publicationAuthorized:false,
+      sourceRequests:consumeVerifiedCandidates?null:0,checkpointWrites:consumeVerifiedCandidates?null:0,
+      productionDataWrites:consumeVerifiedCandidates?null:0,publicationAuthorized:false,
+      ...(consumeVerifiedCandidates?{handoffUsed:true,consumerEffectsNotMeasured:true}:{}),
       note:rehearse?'Disposable candidate only; archive destroyed locally; diagnostic performs no remote writes or publication. Fresh execution-time admission required.':'Projection only. No files copied into production; preserve original circuit, stability, matcher and other metadata. Actual reuse requires separate verified integration and admission.'}
   }finally{await rm(root,{recursive:true,force:true})}
 }
