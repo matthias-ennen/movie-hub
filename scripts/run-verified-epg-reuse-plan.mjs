@@ -114,7 +114,7 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
       await assertCheckpointPointerUnchanged({bucket,group,pointer})
       if(group.startsWith('epg-'))await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock(),requireExisting:true})
     }
-    if(consumeVerifiedCandidates)await consumeVerifiedCandidates(handoff)
+    if(consumeVerifiedCandidates)await consumeVerifiedCandidates(handoff,{productionRoot:root})
     return {kind:rehearse?'moviehub-ap00-epg-reuse-candidate-rehearsal':'moviehub-ap00-verified-epg-reuse-plan',version:1,reports,diagnosticOnly:true,
       sourceRequests:consumeVerifiedCandidates?null:0,checkpointWrites:consumeVerifiedCandidates?null:0,
       productionDataWrites:consumeVerifiedCandidates?null:0,publicationAuthorized:false,
