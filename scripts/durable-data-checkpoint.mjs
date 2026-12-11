@@ -485,6 +485,8 @@ async function main() {
     if (mode === 'upload' && ['waipu','joyn'].includes(group)) {
       const {assertEpgPromotionAvailable}=await import('./epg-promotion-journal.mjs')
       await assertEpgPromotionAvailable({bucket})
+      const {assertEpgInventoryAvailable}=await import('./epg-promotion-inventory-journal.mjs')
+      await assertEpgInventoryAvailable({bucket})
     }
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
     const pointer = mode === 'upload'
