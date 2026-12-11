@@ -102,7 +102,8 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
           for await(const chunk of createReadStream(destination))hash.update(chunk)
           ensure((await stat(destination)).size===archive.size&&hash.digest('hex')===archive.sha256,'REUSE_HANDOFF_COPY_MISMATCH')
           handoff[source]={archive:destination,sha256:archive.sha256,size:archive.size,
-            original:prodPointer,isolated:testPointer,scope,selected:plan.selected}
+            original:prodPointer,isolated:testPointer,scope,selected:plan.selected,
+            selectedRows:Object.fromEntries(plan.selected.map(({key})=>[key,test[source==='waipu'?'slots':'windows'][key]]))}
         }:undefined}):null
       const {selected,...summary}=plan
       reports.push({source,observedAt:new Date(now).toISOString(),scopeSha256:scope.scopeSha256,productionSha256:prodPointer.sha256,
