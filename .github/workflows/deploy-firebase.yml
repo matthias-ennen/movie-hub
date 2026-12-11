@@ -797,6 +797,23 @@ jobs:
       - name: Verify complete YouTube search companion before deploy (no API calls)
         run: node scripts/verify-youtube-search-companion-publication.mjs --prepared
 
+      # Explicit recovery refresh must not publish the optional empty fallback.
+      # Keep the existing default full-run policy unchanged.
+      - name: Require complete YouTube refresh before recovery publication
+        if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[youtube-refresh]') }}
+        env:
+          YT_REFRESH_CONFIG: ${{ steps.youtube_admin_config.outcome }}
+          YT_REFRESH_SOURCE: ${{ steps.youtube_curated_source.outcome }}
+          YT_REFRESH_EPISODEREVIEW: ${{ steps.youtube_episode_review.outcome }}
+          YT_REFRESH_EPISODECATALOG: ${{ steps.youtube_episode_catalog.outcome }}
+          YT_REFRESH_RESEARCH: ${{ steps.youtube_editorial_research.outcome }}
+          YT_REFRESH_HINTS: ${{ steps.youtube_editorial_hints.outcome }}
+          YT_REFRESH_INTAKE: ${{ steps.youtube_complete_intake.outcome }}
+          YT_REFRESH_RECONCILIATION: ${{ steps.youtube_full_catalog_reconciliation.outcome }}
+          YT_REFRESH_METADATA: ${{ steps.youtube_new_film_metadata.outcome }}
+          YT_REFRESH_CATALOG: ${{ steps.youtube_new_film_catalog.outcome }}
+        run: node scripts/assert-youtube-refresh-complete.mjs
+
       - name: Deploy Hosting and Firestore Rules
         id: firebase_deploy
         run: npx firebase-tools deploy --only hosting,firestore:rules --project movie-hub-62459 --non-interactive
