@@ -83,7 +83,7 @@ describe('production EPG journal guard',()=>{
   })
 })
 
-import {beginEpgInventoryObservation,finishEpgInventoryObservation,assertEpgInventoryAvailable} from '../scripts/epg-promotion-inventory-journal.mjs'
+import {beginEpgInventoryObservation,finishEpgInventoryObservation,assertEpgInventoryAvailable,inspectEpgInventoryReview,assertEpgInventoryReviewCurrent} from '../scripts/epg-promotion-inventory-journal.mjs'
 
 describe('durable inventory admission',()=>{
   const references={waipu:{production:'a'.repeat(64),isolated:'b'.repeat(64)},
@@ -175,5 +175,59 @@ describe('EPG promotion journal',()=>{
     await beginEpgPromotion({...b,now})
     b.put(pointerPath('joyn'),{...b.plan.joyn.candidate,sha256:'c'.repeat(64)})
     expect((await inspectEpgPromotion({bucket:b.bucket})).states.joyn).toBe('unexpected')
+  })
+})
+
+describe('read-only inventory review evidence',()=>{
+  const references={waipu:{production:'a'.repeat(64),isolated:'b'.repeat(64)},
+    joyn:{production:'c'.repeat(64),isolated:'d'.repeat(64)}}
+  const journalPath='pipeline-execution/v1/epg-promotion-inventory/journal.json'
+  it('distinguishes missing and unresolved intents without mutating storage or granting admission',async()=>{
+    const {bucket,objects}=setup()
+    expect(await inspectEpgInventoryReview({bucket})).toMatchObject({reviewRequired:false,journal:null,
+      diagnosticOnly:true,publicationAuthorized:false,sourceRequestsAuthorized:false,journalWrites:0})
+    const a=await beginEpgInventoryObservation({bucket,references,now})
+    const before=objects.get(journalPath)
+    const result=await inspectEpgInventoryReview({bucket})
+    expect(result).toMatchObject({reviewRequired:true,journal:{generation:a.generation,state:'active',
+      runId:a.value.runId,referenceHash:a.value.referenceHash,receipt:null},journalWrites:0})
+    expect(result.journal.journalSha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(await assertEpgInventoryReviewCurrent({bucket,review:result.journal})).toEqual(result)
+    expect(objects.get(journalPath)).toBe(before)
+    await expect(assertEpgInventoryAvailable({bucket})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+  })
+  it('returns only sanitized failure evidence and rejects stale review identities',async()=>{
+    const {bucket,put}=setup()
+    const a=await beginEpgInventoryObservation({bucket,references,now})
+    const active=await inspectEpgInventoryReview({bucket})
+    const blocked=await finishEpgInventoryObservation({bucket,admission:a,
+      error:Object.assign(Error('raw upstream response'),{receipt:{source:'joyn',reason:'JOYN_SOURCE_RATE_LIMIT',
+      stopReason:'EPG_TRANSPORT_HTTP_429',sourceRequests:{waipu:1,joyn:3}}}),now:now+1})
+    await expect(assertEpgInventoryReviewCurrent({bucket,review:active.journal})).rejects.toThrow('EPG_INVENTORY_REVIEW_STALE')
+    put(journalPath,{...blocked.value,receipt:{...blocked.value.receipt,extra:'private response'}})
+    const result=await inspectEpgInventoryReview({bucket})
+    expect(result.journal.receipt).toEqual({source:'joyn',reason:'JOYN_SOURCE_RATE_LIMIT',
+      stopReason:'EPG_TRANSPORT_HTTP_429',sourceRequests:{waipu:1,joyn:3}})
+    expect(JSON.stringify(result)).not.toContain('private response')
+    await expect(assertEpgInventoryReviewCurrent({bucket,review:{...result.journal,journalSha256:'0'.repeat(64)}})).rejects.toThrow('EPG_INVENTORY_REVIEW_STALE')
+    expect(await assertEpgInventoryReviewCurrent({bucket,review:result.journal})).toEqual(result)
+  })
+  it('never treats an observed receipt as a reviewable blocked intent',async()=>{
+    const {bucket}=setup()
+    const a=await beginEpgInventoryObservation({bucket,references,now})
+    await finishEpgInventoryObservation({bucket,admission:a,now:now+2,observation:{
+      stationIdsBySource:{waipu:['a'],joyn:['b']},observedAtBySource:{waipu:new Date(now).toISOString(),
+      joyn:new Date(now+1).toISOString()},sourceRequests:{waipu:1,joyn:3}}})
+    const result=await inspectEpgInventoryReview({bucket})
+    expect(result).toMatchObject({reviewRequired:false,journal:{state:'observed'},sourceRequestsAuthorized:false})
+    await expect(assertEpgInventoryReviewCurrent({bucket,review:result.journal})).rejects.toThrow('EPG_INVENTORY_REVIEW_STALE')
+    await expect(assertEpgInventoryReviewCurrent({bucket,review:{}})).rejects.toThrow('EPG_INVENTORY_REVIEW_INVALID')
+  })
+  it('fails closed on uncertain or invalid history instead of issuing review evidence',async()=>{
+    const {bucket,put}=setup()
+    put('pipeline-execution/v1/epg-promotion-inventory/unknown.json',{})
+    await expect(inspectEpgInventoryReview({bucket})).rejects.toThrow('EPG_INVENTORY_HISTORY_UNCERTAIN')
+    put(journalPath,{})
+    await expect(inspectEpgInventoryReview({bucket})).rejects.toThrow('EPG_INVENTORY_JOURNAL_INVALID')
   })
 })
