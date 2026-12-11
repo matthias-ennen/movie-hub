@@ -4,11 +4,13 @@
 import {resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {assertEpgPromotionAvailable} from './epg-promotion-journal.mjs'
+import {assertEpgInventoryAvailable} from './epg-promotion-inventory-journal.mjs'
 
 export async function assertProductionEpgRunAllowed({bucket,checkpointEnabled,bucketName}={}){
   if(checkpointEnabled!=='true'||bucketName!=='movie-hub-62459-nightly-checkpoints'||!bucket)
     throw Error('EPG_PRODUCTION_CHECKPOINT_REQUIRED')
   await assertEpgPromotionAvailable({bucket})
+  await assertEpgInventoryAvailable({bucket})
   return {kind:'moviehub-epg-production-journal-guard',allowed:true,publicationAuthorized:false}
 }
 async function main(){
