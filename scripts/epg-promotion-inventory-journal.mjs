@@ -102,3 +102,39 @@ export async function finishEpgInventoryObservation({bucket,admission,observatio
   }
   return commit(bucket,{...admission.value,state,finishedAt:new Date(now).toISOString(),receipt},admission.generation)
 }
+
+/** Read-only evidence for explicit review. Never grants source or publication
+ * admission. The digest covers the complete validated journal, while the
+ * returned receipt is allowlisted (no raw provider response or extra fields).
+ */
+export async function inspectEpgInventoryReview({bucket}={}){
+  const current=await read(bucket)
+  const base={kind:'moviehub-epg-inventory-review',version:1,
+    diagnosticOnly:true,publicationAuthorized:false,sourceRequestsAuthorized:false,
+    journalWrites:0}
+  if(!current)return {...base,reviewRequired:false,journal:null}
+  const v=current.value,r=v.receipt
+  const receipt=v.state==='active'?null:v.state==='observed'?{
+    inventoryHash:r.inventoryHash,
+    observedAtBySource:{waipu:r.observedAtBySource.waipu,joyn:r.observedAtBySource.joyn},
+    sourceRequests:{waipu:r.sourceRequests.waipu,joyn:r.sourceRequests.joyn}
+  }:{source:r.source,reason:r.reason,stopReason:r.stopReason,
+    sourceRequests:r.sourceRequests===null?null:{waipu:r.sourceRequests.waipu,joyn:r.sourceRequests.joyn}}
+  return {...base,reviewRequired:v.state!=='observed',journal:{
+    generation:current.generation,journalSha256:createHash('sha256').update(JSON.stringify(v)).digest('hex'),
+    runId:v.runId,referenceHash:v.referenceHash,state:v.state,startedAt:v.startedAt,
+    finishedAt:v.finishedAt,receipt}}
+}
+
+/** A reviewer must bind to an exact unresolved snapshot. This is only
+ * a stale-review check, not a lock or release operation. */
+export async function assertEpgInventoryReviewCurrent({bucket,review}={}){
+  ensure(genOK(review?.generation)&&shaOK(review?.journalSha256)&&
+    typeof review?.runId==='string','EPG_INVENTORY_REVIEW_INVALID')
+  const current=await inspectEpgInventoryReview({bucket})
+  const j=current.journal
+  ensure(current.reviewRequired&&j&&j.generation===review.generation&&
+    j.runId===review.runId&&j.journalSha256===review.journalSha256,
+    'EPG_INVENTORY_REVIEW_STALE')
+  return current
+}
