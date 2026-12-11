@@ -83,6 +83,55 @@ describe('production EPG journal guard',()=>{
   })
 })
 
+import {beginEpgInventoryObservation,finishEpgInventoryObservation,assertEpgInventoryAvailable} from '../scripts/epg-promotion-inventory-journal.mjs'
+
+describe('durable inventory admission',()=>{
+  const references={waipu:{production:'a'.repeat(64),isolated:'b'.repeat(64)},
+    joyn:{production:'c'.repeat(64),isolated:'d'.repeat(64)}}
+  const config={checkpointEnabled:'true',bucketName:'movie-hub-62459-nightly-checkpoints'}
+  const observation={stationIdsBySource:{waipu:['a','b'],joyn:['c']},
+    observedAtBySource:{waipu:new Date(now).toISOString(),joyn:new Date(now+1).toISOString()},
+    sourceRequests:{waipu:1,joyn:3}}
+  it('reserves an intent before requests and blocks a second admission and normal production',async()=>{
+    const {bucket}=setup()
+    const first=await beginEpgInventoryObservation({bucket,references,now})
+    expect(first.value.state).toBe('active')
+    await expect(beginEpgInventoryObservation({bucket,references,now})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+  })
+  it('settles only exact successful observation with bounded counts and hashes, not raw inventory',async()=>{
+    const {bucket}=setup(),admission=await beginEpgInventoryObservation({bucket,references,now})
+    const result=await finishEpgInventoryObservation({bucket,admission,observation,now:now+2})
+    expect(result.value).toMatchObject({state:'observed',receipt:{sourceRequests:{waipu:1,joyn:3}},publicationAuthorized:false})
+    expect(result.value.receipt.inventoryHash).toMatch(/^[a-f0-9]{64}$/)
+    expect(result.value.receipt.stationIdsBySource).toBeUndefined()
+    expect(await assertEpgInventoryAvailable({bucket})).toEqual(result)
+    expect(await assertProductionEpgRunAllowed({...config,bucket})).toMatchObject({allowed:true})
+    await expect(finishEpgInventoryObservation({bucket,admission,observation,now:now+3})).rejects.toThrow('EPG_INVENTORY_OWNERSHIP_LOST')
+  })
+  it('durably blocks retry after a provider failure without retaining sensitive response text',async()=>{
+    const {bucket}=setup(),admission=await beginEpgInventoryObservation({bucket,references,now})
+    const error=Object.assign(Error('sensitive raw response'),{receipt:{source:'joyn',reason:'JOYN_SOURCE_RATE_LIMIT',stopReason:'EPG_TRANSPORT_HTTP_429',sourceRequests:{waipu:1,joyn:3}}})
+    const result=await finishEpgInventoryObservation({bucket,admission,error,now:now+1})
+    expect(result.value).toMatchObject({state:'blocked',receipt:{source:'joyn',reason:'JOYN_SOURCE_RATE_LIMIT',stopReason:'EPG_TRANSPORT_HTTP_429',sourceRequests:{waipu:1,joyn:3}}})
+    expect(JSON.stringify(result)).not.toContain('sensitive')
+    await expect(beginEpgInventoryObservation({bucket,references,now:now+2})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+  })
+  it('leaves intent active when counts or observation times are invalid',async()=>{
+    const {bucket}=setup(),admission=await beginEpgInventoryObservation({bucket,references,now})
+    await expect(finishEpgInventoryObservation({bucket,admission,observation:{...observation,sourceRequests:{waipu:1,joyn:36}},now:now+2})).rejects.toThrow('EPG_INVENTORY_JOURNAL_INVALID')
+    await expect(assertEpgInventoryAvailable({bucket})).rejects.toThrow('EPG_INVENTORY_REVIEW_REQUIRED')
+  })
+  it('rejects unknown history or malformed journal instead of treating it as missing',async()=>{
+    const {bucket,put}=setup()
+    put('pipeline-execution/v1/epg-promotion-inventory/unexpected.json',{})
+    await expect(assertEpgInventoryAvailable({bucket})).rejects.toThrow('EPG_INVENTORY_HISTORY_UNCERTAIN')
+    put('pipeline-execution/v1/epg-promotion-inventory/journal.json',{})
+    await expect(assertEpgInventoryAvailable({bucket})).rejects.toThrow('EPG_INVENTORY_JOURNAL_INVALID')
+  })
+})
+
 describe('EPG promotion journal',()=>{
   it('records immutable intent and blocks a second admission while active',async()=>{
     const {bucket,plan}=setup()
