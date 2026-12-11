@@ -1,0 +1,25 @@
+name: AP00 YouTube hosted companion diagnosis (read only)
+on:
+  pull_request:
+    paths:
+      - .github/workflows/youtube-hosted-companion-diagnosis.yml
+      - scripts/diagnose-hosted-youtube-companion.mjs
+      - tests/diagnose-hosted-youtube-companion.test.js
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - name: Inspect three public hosted JSON files (no credentials or writes)
+        run: node scripts/diagnose-hosted-youtube-companion.mjs
