@@ -113,7 +113,7 @@ describe('EPG promotion coordinator',()=>{
     }})
     expect(result.publicationAuthorized).toBe(false)
     expect(result.journal.value.outcome).toBe('both-promoted')
-    expect(phases).toEqual(['before-staging','stage-waipu','stage-joyn','before-intent','switch-waipu','switch-joyn','before-settlement'])
+    expect(phases).toEqual(['before-staging','stage-waipu','stage-joyn','before-intent','switch-waipu','commit-waipu','switch-joyn','commit-joyn','before-settlement'])
     for(const group of ['waipu','joyn']){
       expect((await downloadCheckpoint({bucket:a.bucket,group,apply:false})).sha256).toBe(a.candidates[group].sha256)
       expect(a.bucket.objects.has(a.candidates[group].original.object)).toBe(true)
@@ -186,6 +186,13 @@ describe('EPG promotion coordinator',()=>{
     const result=await rollbackEpgPromotion({...review,expectedPointers:{...review.expectedPointers,waipu:restored}})
     expect(result.journal.value.outcome).toBe('rolled-back')
     expect(result.journal.value.rollbackPointers.waipu).toEqual(restored)
+  })
+  it('rechecks admission after archive validation and before the first pointer write',async()=>{
+    const a=await fixture()
+    await expect(coordinateEpgPromotion({...a,assertAdmission:async({phase})=>phase!=='commit-waipu'})).rejects.toThrow('EPG_PROMOTION_ADMISSION_DENIED')
+    const report=await inspectEpgPromotion({bucket:a.bucket})
+    expect(report.states).toEqual({waipu:'original',joyn:'original'})
+    expect(report.journal.value.state).toBe('active')
   })
   it('refuses switching when fresh admission fails, leaving the durable intent open',async()=>{
     const a=await fixture()
