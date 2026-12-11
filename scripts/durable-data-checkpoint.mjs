@@ -369,7 +369,8 @@ export async function stageVerifiedCheckpoint({bucket,group,archive,sha256,size,
 }
 // The caller must own the durable promotion journal and production concurrency.
 // This primitive cannot by itself authorize a source run or publication.
-export async function switchStagedCheckpoint({bucket,group,staged,expectedCurrent}) {
+export async function switchStagedCheckpoint({bucket,group,staged,expectedCurrent,beforeSwitch}) {
+  if (beforeSwitch!==undefined && typeof beforeSwitch!=='function') throw new Error('Invalid staged switch admission.')
   const current=await assertCheckpointPointerUnchanged({bucket,group,pointer:expectedCurrent})
   const pointer=await verifyStagedObject({bucket,group,pointer:staged?.pointer,objectGeneration:staged?.objectGeneration,validateContents:true})
   if (pointer.object===current.object || pointer.sha256===current.sha256 ||
@@ -378,6 +379,14 @@ export async function switchStagedCheckpoint({bucket,group,staged,expectedCurren
   await assertCheckpointPointerUnchanged({bucket,group,pointer:current})
   const [meta]=await bucket.file(pointer.object).getMetadata()
   if (String(meta?.generation??'')!==staged.objectGeneration) throw new Error('Staged checkpoint generation changed.')
+  // Archive verification can take minutes. Repeat admission after it, not
+  // merely before it. Recheck both identities after the admission callback.
+  if (beforeSwitch) {
+    await beforeSwitch()
+    await assertCheckpointPointerUnchanged({bucket,group,pointer:current})
+    const [confirmed]=await bucket.file(pointer.object).getMetadata()
+    if (String(confirmed?.generation??'')!==staged.objectGeneration) throw new Error('Staged checkpoint generation changed.')
+  }
   await bucket.file(pointerPath(group)).save(JSON.stringify(pointer),{
     resumable:false,contentType:'application/json',preconditionOpts:{ifGenerationMatch:Number(current.pointerGeneration)}
   })

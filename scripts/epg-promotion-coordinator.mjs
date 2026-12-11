@@ -55,7 +55,10 @@ export async function coordinateEpgPromotion({bucket,candidates,assertAdmission,
     const receipt=admission.value.plan[group]
     const switched=await switchStagedCheckpoint({bucket,group,
       staged:{pointer:receipt.candidate,objectGeneration:receipt.objectGeneration},
-      expectedCurrent:receipt.original})
+      expectedCurrent:receipt.original,beforeSwitch:async()=>{
+        await admit('commit-'+group)
+        await checkIntent()
+      }})
     states[group]='candidate'
     await checkIntent()
     // Independently restore/validate the newly discoverable archive, read-only.
