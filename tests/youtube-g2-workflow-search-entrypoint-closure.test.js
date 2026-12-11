@@ -41,6 +41,7 @@ const reviewed=Object.freeze([
   "youtube-g2-tmdb-first-known-videos-refresh",
   "youtube-g2-tmdb-first-link-pilot",
   "youtube-g2-tmdb-first-offline-review",
+  "youtube-hosted-companion-diagnosis",
   "youtube-movies-all-categories-hundred-g1",
   "youtube-movies-channel-uploads-g1",
   "youtube-movies-fifty-g1",
@@ -91,7 +92,7 @@ describe('YouTube #388 workflow entrypoint budget closure',()=>{
       .filter(n=>/^youtube.*\.yml$/.test(n)).map(n=>n.slice(0,-4)).sort()
     expect(actual).toEqual([...reviewed].sort())
     expect(new Set(reviewed).size).toBe(reviewed.length)
-    expect(reviewed).toHaveLength(45)
+    expect(reviewed).toHaveLength(46)
   })
   it('keeps all six historical search jobs inactive at job boundary',()=>{
     expect(disabled.size).toBe(6)
@@ -131,7 +132,7 @@ describe('YouTube #388 workflow entrypoint budget closure',()=>{
   })
   it('keeps other reviewed entrypoint runner scripts free of direct search transport',()=>{
     const unclassified=reviewed.filter(n=>!disabled.has(n)&&!conservativeLive.has(n)&&!diagnostic.has(n))
-    expect(unclassified).toHaveLength(35)
+    expect(unclassified).toHaveLength(36)
     for(const name of unclassified){
       const yml=workflow(name)
       expect(yml,name).not.toMatch(bareSearchUrl)
@@ -149,6 +150,18 @@ describe('YouTube #388 workflow entrypoint budget closure',()=>{
         }
       }
     }
+  })
+  it('keeps the hosted companion diagnosis read-only and outside provider quota',()=>{
+    const yml=workflow('youtube-hosted-companion-diagnosis')
+    expect(yml).toContain('contents: read')
+    expect(yml).toContain('persist-credentials: false')
+    expect(yml).toContain('timeout-minutes: 5')
+    expect(yml).not.toMatch(/^  schedule:|^  push:|id-token:|secrets\.|google-github-actions|firebase deploy/m)
+    const src=script('diagnose-hosted-youtube-companion')
+    expect(src).toContain("https://movie-hub-62459.web.app")
+    expect(src).toContain('YOUTUBE_SEARCH_PUBLIC_PATHS')
+    expect(src).toContain('publicationAuthorized:false')
+    expect(src).not.toMatch(/googleapis\.com|youtubeApi\(|youtubeGet\(|firebase-admin|getStorage|firestore/)
   })
   it('keeps the future 95-slot gateway separate from active workflows',()=>{
     for(const name of reviewed){
