@@ -39,7 +39,10 @@ function payload(directory,source,key){
   return join(directory,'cache',key+'.json')
 }
 
-export async function rehearseEpgReuseCandidate({root,isolatedDirectory,scope,now,production,plan}){
+// The optional consumer runs only after full manifest and archive verification.
+// Archive paths are temporary and must not escape the callback lifetime.
+export async function rehearseEpgReuseCandidate({root,isolatedDirectory,scope,now,production,plan,consumeVerifiedArchive}){
+  ensure(consumeVerifiedArchive===undefined||typeof consumeVerifiedArchive==='function','REUSE_CANDIDATE_CONSUMER_INVALID')
   const source=scope.source
   ensure(['waipu','joyn'].includes(source)&&Array.isArray(plan?.selected)&&plan.publicationAuthorized===false,'REUSE_CANDIDATE_INPUT_INVALID')
   const workspace=await mkdtemp(join(tmpdir(),'moviehub-reuse-candidate-'))
@@ -93,9 +96,13 @@ export async function rehearseEpgReuseCandidate({root,isolatedDirectory,scope,no
     restored=await inspectArchive({archive:archive.archive,sha256:archive.sha256,group:source})
     ensure(sameManifest(expected,await manifest(restored,source)),'REUSE_CANDIDATE_ROUNDTRIP_MISMATCH')
     ensure(sameManifest(before,await manifest(root,source)),'REUSE_CANDIDATE_ORIGINAL_CHANGED')
-    return {candidateSha256:archive.sha256,candidateBytes:archive.size,verifiedPairs:selected.size,
+    const report={candidateSha256:archive.sha256,candidateBytes:archive.size,verifiedPairs:selected.size,
       preservedFiles:before.size-1-plan.refreshed,archiveRoundtripVerified:true,originalUnchanged:true,
       counts:after.counts,diagnosticOnly:true,publicationAuthorized:false}
+    if(consumeVerifiedArchive){
+      await consumeVerifiedArchive(Object.freeze({archive:archive.archive,sha256:archive.sha256,size:archive.size}),Object.freeze({...report,counts:Object.freeze({...report.counts})}))
+    }
+    return report
   }finally{
     await Promise.all([workspace,archive?.directory,restored].filter(Boolean).map(path=>rm(path,{recursive:true,force:true})))
   }

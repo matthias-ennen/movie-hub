@@ -1,8 +1,10 @@
 /** AP00: read-only reuse plan, never a production promotion. */
-import {mkdtemp,readFile,rm} from 'node:fs/promises'
+import {mkdtemp,readFile,rm,copyFile,mkdir,stat} from 'node:fs/promises'
 import {join,resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {pathToFileURL} from 'node:url'
+import {createHash} from 'node:crypto'
+import {createReadStream} from 'node:fs'
 import {downloadCheckpoint,assertCheckpointPointerUnchanged} from './durable-data-checkpoint.mjs'
 import {epgRecoveryPath,validateEpgRecoveryDirectory} from './epg-recovery-bundle.mjs'
 import {assertPipelineExecutionAvailable} from './pipeline-execution-admission.mjs'
@@ -57,10 +59,14 @@ export function planVerifiedEpgReuse({production,isolated}={}){
   return {selected,counts,added,refreshed,retained,olderOrEqual,conflicts,pending:counts.missing+counts.due,
     diagnosticOnly:true,publicationAuthorized:false}
 }
-export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=Date.now,rehearse=false}={}){
+// A scoped handoff consumer is for read-only/offline integration tests only.
+// The CLI never sets it. No production authorization is implied.
+export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=Date.now,rehearse=false,consumeVerifiedCandidates}={}){
+  ensure(consumeVerifiedCandidates===undefined||(rehearse&&typeof consumeVerifiedCandidates==='function'),'REUSE_HANDOFF_INVALID')
   const root=await mkdtemp(join(tmpdir(),'moviehub-epg-reuse-plan-'))
   try{
-    const reports=[],pointers=[]
+    const reports=[],pointers=[],handoff={}
+    if(consumeVerifiedCandidates)await mkdir(join(root,'verified-handoff'))
     for(const source of ['waipu','joyn']){
       const ref=references?.[source],group='epg-'+source+'-recovery'
       ensure(shaOK(ref?.production)&&shaOK(ref?.isolated),'REUSE_REFERENCE_INVALID')
@@ -87,7 +93,17 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
       const production=await inspectEpgCache({directory:prodDir,scope,now})
       const isolated=await inspectEpgCache({directory:testDir,scope,now})
       const plan=planVerifiedEpgReuse({production,isolated})
-      const candidate=rehearse?await rehearseEpgReuseCandidate({root,isolatedDirectory:testDir,scope,now,production,plan}):null
+      if(consumeVerifiedCandidates)ensure(plan.selected.length>0&&plan.conflicts===0,'REUSE_HANDOFF_NO_SAFE_PROGRESS')
+      const candidate=rehearse?await rehearseEpgReuseCandidate({root,isolatedDirectory:testDir,scope,now,production,plan,
+        consumeVerifiedArchive:consumeVerifiedCandidates?async archive=>{
+          const destination=join(root,'verified-handoff',source+'.tar.gz')
+          await copyFile(archive.archive,destination)
+          const hash=createHash('sha256')
+          for await(const chunk of createReadStream(destination))hash.update(chunk)
+          ensure((await stat(destination)).size===archive.size&&hash.digest('hex')===archive.sha256,'REUSE_HANDOFF_COPY_MISMATCH')
+          handoff[source]={archive:destination,sha256:archive.sha256,size:archive.size,
+            original:prodPointer,isolated:testPointer,scope,selected:plan.selected}
+        }:undefined}):null
       const {selected,...summary}=plan
       reports.push({source,observedAt:new Date(now).toISOString(),scopeSha256:scope.scopeSha256,productionSha256:prodPointer.sha256,
         isolatedSha256:testPointer.sha256,production:production.counts,isolated:isolated.counts,...summary,...(candidate?{candidate}:{}),
@@ -97,9 +113,12 @@ export async function runVerifiedEpgReusePlan({bucket,workflow,references,clock=
       await assertCheckpointPointerUnchanged({bucket,group,pointer})
       if(group.startsWith('epg-'))await assertPipelineExecutionAvailable({bucket,group,inputSha256:pointer.sha256,now:clock(),requireExisting:true})
     }
+    if(consumeVerifiedCandidates)await consumeVerifiedCandidates(handoff)
     return {kind:rehearse?'moviehub-ap00-epg-reuse-candidate-rehearsal':'moviehub-ap00-verified-epg-reuse-plan',version:1,reports,diagnosticOnly:true,
-      sourceRequests:0,checkpointWrites:0,productionDataWrites:0,publicationAuthorized:false,
-      note:rehearse?'Disposable candidate only; archive destroyed locally; no remote writes or publication. Fresh execution-time admission required.':'Projection only. No files copied into production; preserve original circuit, stability, matcher and other metadata. Actual reuse requires separate verified integration and admission.'}
+      sourceRequests:consumeVerifiedCandidates?null:0,checkpointWrites:consumeVerifiedCandidates?null:0,
+      productionDataWrites:consumeVerifiedCandidates?null:0,publicationAuthorized:false,
+      ...(consumeVerifiedCandidates?{handoffUsed:true,consumerEffectsNotMeasured:true}:{}),
+      note:rehearse?'Disposable candidate only; archive destroyed locally; diagnostic performs no remote writes or publication. Fresh execution-time admission required.':'Projection only. No files copied into production; preserve original circuit, stability, matcher and other metadata. Actual reuse requires separate verified integration and admission.'}
   }finally{await rm(root,{recursive:true,force:true})}
 }
 async function main(){

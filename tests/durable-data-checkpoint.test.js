@@ -1587,6 +1587,37 @@ describe('disposable verified EPG candidate',()=>{
     expect(result).toMatchObject({verifiedPairs:1,originalUnchanged:true,archiveRoundtripVerified:true,counts:a.plan.counts,publicationAuthorized:false})
     expect(await readFile(join(a.directory,'checkpoint.json'))).toEqual(before)
   })
+  it.each(['waipu','joyn'])('hands off the exact verified %s archive only inside the callback lifetime',async source=>{
+    const a=await setup(source)
+    let handed
+    const result=await rehearseEpgReuseCandidate({...a.args,consumeVerifiedArchive:async(archive,receipt)=>{
+      handed=archive
+      expect((await readFile(archive.archive)).length).toBe(archive.size)
+      expect(archive.sha256).toBe(receipt.candidateSha256)
+      expect(receipt.archiveRoundtripVerified).toBe(true)
+      expect(receipt.originalUnchanged).toBe(true)
+      expect(Object.isFrozen(archive)).toBe(true)
+    }})
+    expect(result.candidateSha256).toBe(handed.sha256)
+    await expect(readFile(handed.archive)).rejects.toMatchObject({code:'ENOENT'})
+  })
+  it('cleans the verified archive even when the consumer fails',async()=>{
+    const a=await setup('joyn')
+    let handed
+    await expect(rehearseEpgReuseCandidate({...a.args,consumeVerifiedArchive:async archive=>{
+      handed=archive
+      throw Error('consumer interrupted')
+    }})).rejects.toThrow('consumer interrupted')
+    await expect(readFile(handed.archive)).rejects.toMatchObject({code:'ENOENT'})
+  })
+  it('never invokes the archive consumer when payload validation fails',async()=>{
+    const a=await setup('joyn')
+    const bytes=await readFile(a.f.file)
+    await writeFile(a.f.file,Buffer.concat([bytes,Buffer.from(' ')]))
+    let called=false
+    await expect(rehearseEpgReuseCandidate({...a.args,consumeVerifiedArchive:async()=>{called=true}})).rejects.toThrow('REUSE_CANDIDATE_PAYLOAD_MISMATCH')
+    expect(called).toBe(false)
+  })
   it('refuses an orphan target and refuses changed isolated payload bytes',async()=>{
     const a=await setup('joyn'),key=a.plan.selected[0].key
     await put(a.directory,'cache/'+key+'.json',{orphan:true})
