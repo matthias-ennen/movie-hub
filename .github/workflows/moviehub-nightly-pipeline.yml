@@ -177,6 +177,8 @@ jobs:
           project_id: movie-hub-62459
           workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Require settled EPG promotion journal before live source work
+        run: node scripts/assert-production-epg-run-allowed.mjs
       - name: Restore verified existing Waipu checkpoint and circuit
         id: restore
         run: node scripts/durable-data-checkpoint.mjs restore waipu
@@ -267,6 +269,8 @@ jobs:
           project_id: movie-hub-62459
           workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Require settled EPG promotion journal before live source work
+        run: node scripts/assert-production-epg-run-allowed.mjs
       - name: Restore verified Joyn checkpoint and circuit
         id: restore
         run: node scripts/durable-data-checkpoint.mjs restore joyn
@@ -353,6 +357,8 @@ jobs:
           project_id: movie-hub-62459
           workload_identity_provider: projects/612913221205/locations/global/workloadIdentityPools/github-actions/providers/github
           service_account: github-movie-hub-deploy@movie-hub-62459.iam.gserviceaccount.com
+      - name: Require settled EPG promotion journal before live source work
+        run: node scripts/assert-production-epg-run-allowed.mjs
       - name: Restore verified Waipu checkpoint
         id: restore
         run: node scripts/durable-data-checkpoint.mjs restore waipu
