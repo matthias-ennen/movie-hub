@@ -36,6 +36,53 @@ function setup(){
   }
   return {bucket,plan,put,objects}
 }
+import {assertProductionEpgRunAllowed} from '../scripts/assert-production-epg-run-allowed.mjs'
+import {readFile} from 'node:fs/promises'
+
+describe('production EPG journal guard',()=>{
+  const config={checkpointEnabled:'true',bucketName:'movie-hub-62459-nightly-checkpoints'}
+  it('admits a verified empty journal namespace or a settled intent without authorizing publication',async()=>{
+    const {bucket,plan}=setup()
+    expect(await assertProductionEpgRunAllowed({...config,bucket})).toMatchObject({allowed:true,publicationAuthorized:false})
+    const admission=await beginEpgPromotion({bucket,plan,now})
+    await settleEpgPromotion({bucket,admission,outcome:'unchanged',now:now+1})
+    expect(await assertProductionEpgRunAllowed({...config,bucket})).toMatchObject({allowed:true})
+  })
+  it('refuses active and partially promoted intents',async()=>{
+    const {bucket,plan,put}=setup()
+    await beginEpgPromotion({bucket,plan,now})
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_PROMOTION_REVIEW_REQUIRED')
+    put(pointerPath('waipu'),plan.waipu.candidate)
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_PROMOTION_REVIEW_REQUIRED')
+  })
+  it('fails closed on absent configuration and uncertain or invalid journal history',async()=>{
+    const {bucket,put}=setup()
+    await expect(assertProductionEpgRunAllowed({bucket})).rejects.toThrow('EPG_PRODUCTION_CHECKPOINT_REQUIRED')
+    await expect(assertProductionEpgRunAllowed({...config,bucketName:'other',bucket})).rejects.toThrow('EPG_PRODUCTION_CHECKPOINT_REQUIRED')
+    put('pipeline-execution/v1/epg-promotion/unexpected.json',{})
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_PROMOTION_HISTORY_UNCERTAIN')
+    put('pipeline-execution/v1/epg-promotion/journal.json',{})
+    await expect(assertProductionEpgRunAllowed({...config,bucket})).rejects.toThrow('EPG_PROMOTION_JOURNAL_INVALID')
+  })
+  it('places the guard before normal and manual recovery source restores under shared concurrency',async()=>{
+    const deploy=await readFile('.github/workflows/deploy-firebase.yml','utf8')
+    const nightly=await readFile('.github/workflows/moviehub-nightly-pipeline.yml','utf8')
+    const cli=await readFile('scripts/durable-data-checkpoint.mjs','utf8')
+    const marker='run: node scripts/assert-production-epg-run-allowed.mjs'
+    expect(deploy).toContain('group: firebase-production')
+    expect(deploy.indexOf(marker)).toBeGreaterThan(deploy.indexOf('- name: Authenticate for private checkpoint restore'))
+    expect(deploy.indexOf(marker)).toBeLessThan(deploy.indexOf('- name: Restore verified private TMDB checkpoint'))
+    expect(nightly.split(marker)).toHaveLength(4)
+    for(const name of ['Restore verified existing Waipu checkpoint and circuit','Restore verified Joyn checkpoint and circuit','Restore verified Waipu checkpoint']){
+      const index=nightly.indexOf('- name: '+name+'\n')
+      expect(index).toBeGreaterThan(0)
+      expect(nightly.slice(0,index).trimEnd().endsWith(marker)).toBe(true)
+    }
+    expect(cli).toContain("mode === 'upload' && ['waipu','joyn'].includes(group)")
+    expect(cli).toContain('await assertEpgPromotionAvailable({bucket})')
+  })
+})
+
 describe('EPG promotion journal',()=>{
   it('records immutable intent and blocks a second admission while active',async()=>{
     const {bucket,plan}=setup()

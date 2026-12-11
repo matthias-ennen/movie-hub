@@ -480,6 +480,12 @@ async function main() {
   const app = initializeApp({ credential: applicationDefault(), projectId }, 'durable-data-checkpoint')
   try {
     const bucket = getStorage(app).bucket(bucketName)
+    // Legacy production checkpoint writers must never overwrite a partially
+    // promoted pair. Diagnostic probes remain read-only and available.
+    if (mode === 'upload' && ['waipu','joyn'].includes(group)) {
+      const {assertEpgPromotionAvailable}=await import('./epg-promotion-journal.mjs')
+      await assertEpgPromotionAvailable({bucket})
+    }
     const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
     const pointer = mode === 'upload'
       ? await uploadCheckpoint({ root, group, bucket, expectedGeneration: process.env.DATA_CHECKPOINT_EXPECTED_GENERATION })
